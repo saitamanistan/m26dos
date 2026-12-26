@@ -21,13 +21,31 @@ start:
     int 0x21
 
 cmd_loop:
-    ; Print prompt "<drv>:\>"
+    ; Print prompt "<drv>:\<cwd>>"
     mov ah, 0x19
     int 0x21
     add al, 'A'
     mov [prompt_drv], al
     mov dx, msg_prompt
     mov ah, 0x09
+    int 0x21
+    mov dl, 0
+    mov si, cwd_buf
+    mov ah, 0x47
+    int 0x21
+    jc .prompt_gt
+    mov si, cwd_buf
+.prompt_cwd:
+    lodsb
+    test al, al
+    jz .prompt_gt
+    mov dl, al
+    mov ah, 0x02
+    int 0x21
+    jmp .prompt_cwd
+.prompt_gt:
+    mov dl, '>'
+    mov ah, 0x02
     int 0x21
 
     ; Read command line via INT 21h AH=0Ah
@@ -123,6 +141,25 @@ cmd_loop:
     call str_eq
     je do_dir
 
+    mov di, kw_cd
+    call str_eq
+    je do_cd
+
+    mov di, kw_chdir
+    call str_eq
+    je do_cd
+
+    ; Compact forms like "CD.." / "CD\"
+    cmp word [tok_buf], 0x4443
+    jne .not_cd_compact
+    cmp byte [tok_buf + 2], '.'
+    je .cd_compact
+    cmp byte [tok_buf + 2], '\'
+    je .cd_compact
+    cmp byte [tok_buf + 2], '/'
+    je .cd_compact
+.not_cd_compact:
+
     mov di, kw_type
     call str_eq
     je do_type
@@ -137,6 +174,16 @@ cmd_loop:
 
     ; Otherwise try external EXEC via INT 21h AX=4B00h
     call do_exec
+    jmp cmd_loop
+
+.cd_compact:
+    mov dx, tok_buf + 2
+    mov ah, 0x3B
+    int 0x21
+    jnc cmd_loop
+    mov dx, msg_inv_dir
+    mov ah, 0x09
+    int 0x21
     jmp cmd_loop
 
 do_ver:
@@ -207,13 +254,58 @@ do_time:
     call print_crlf
     jmp cmd_loop
 
+do_cd:
+    mov si, [arg_ptr]
+    cmp byte [si], 0
+    jne .cd_set
+    mov ah, 0x19
+    int 0x21
+    add al, 'A'
+    mov [prompt_drv], al
+    mov dx, msg_prompt
+    mov ah, 0x09
+    int 0x21
+    mov dl, 0
+    mov si, cwd_buf
+    mov ah, 0x47
+    int 0x21
+    jc .cd_pr_done
+    mov si, cwd_buf
+.cd_pr:
+    lodsb
+    test al, al
+    jz .cd_pr_done
+    mov dl, al
+    mov ah, 0x02
+    int 0x21
+    jmp .cd_pr
+.cd_pr_done:
+    call print_crlf
+    jmp cmd_loop
+.cd_set:
+    mov dx, si
+    mov ah, 0x3B
+    int 0x21
+    jnc cmd_loop
+    mov dx, msg_inv_dir
+    mov ah, 0x09
+    int 0x21
+    jmp cmd_loop
+
 do_dir:
     ; Set DTA to dta_buf
     mov dx, dta_buf
     mov ah, 0x1A
     int 0x21
+    mov si, [arg_ptr]
+    cmp byte [si], 0
+    je .dir_all
+    mov dx, si
+    jmp .dir_find
+.dir_all:
     mov dx, pat_all
-    xor cx, cx
+.dir_find:
+    mov cx, 0x10
     mov ah, 0x4E
     int 0x21
     jc .dir_done
@@ -228,6 +320,12 @@ do_dir:
     int 0x21
     jmp .dn
 .dn_done:
+    test byte [dta_buf + 21], 0x10
+    jz .dn_nl
+    mov dx, msg_dir_tag
+    mov ah, 0x09
+    int 0x21
+.dn_nl:
     call print_crlf
     mov ah, 0x4F
     int 0x21
@@ -382,22 +480,27 @@ print_u16:
 
 msg_cmd_banner: db "m26dos COMMAND.COM 0.1.0", 0x0D, 0x0A, "$"
 msg_prompt:
-prompt_drv:     db "A:\>$"
+prompt_drv:     db "A:\$"
 msg_crlf:       db 0x0D, 0x0A, "$"
 msg_bad_cmd:    db "Bad command or file name", 0x0D, 0x0A, "$"
 msg_not_found:  db "File not found", 0x0D, 0x0A, "$"
+msg_inv_dir:    db "Invalid directory", 0x0D, 0x0A, "$"
+msg_dir_tag:    db " <DIR>$"
 pat_all:        db "*.*", 0
 
 kw_ver:         db "VER", 0
 kw_exit:        db "EXIT", 0
 kw_echo:        db "ECHO", 0
 kw_dir:         db "DIR", 0
+kw_cd:          db "CD", 0
+kw_chdir:       db "CHDIR", 0
 kw_type:        db "TYPE", 0
 kw_date:        db "DATE", 0
 kw_time:        db "TIME", 0
 
 arg_ptr:        dw 0
 file_handle:    dw 0
+cwd_buf:        times 64 db 0
 line_buf:       times 82 db 0
 tok_buf:        times 34 db 0
 child_tail:     times 64 db 0

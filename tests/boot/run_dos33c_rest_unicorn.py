@@ -204,7 +204,10 @@ def main():
 
         type_command(machine, bios_harness, "CHK33C")
         _, _, ok = run_until(
-            machine, bios_harness, lambda t: t.count(PROMPT) >= 2, limit=40_000_000
+            machine,
+            bios_harness,
+            lambda t: t.count(PROMPT) >= 2 or "A:\\TESTDIR>" in t,
+            limit=40_000_000,
         )
         assert ok, "CHK33C did not return"
 
