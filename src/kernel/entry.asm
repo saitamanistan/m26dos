@@ -12,9 +12,9 @@ TVRAM_ATTR  equ 0xA200
 SCREEN_COLS equ 80
 SCREEN_ROWS equ 25
 ATTR_WHITE  equ 0x00E1
-ROOT_SEG    equ 0x1100
-FAT_SEG     equ 0x1000
-TMP_SEG     equ 0x1300
+FAT_SEG     equ 0x9800
+ROOT_SEG    equ 0x9880
+TMP_SEG     equ 0x9A00
 PSP_SEG     equ 0x0060
 CMD_MAX     equ 76
 HIST_COUNT  equ 8
@@ -162,6 +162,12 @@ int21_handler:
     je .fn_30
     cmp ah, 0x35
     je .fn_35
+    cmp ah, 0x3D
+    je .fn_3d
+    cmp ah, 0x3E
+    je .fn_3e
+    cmp ah, 0x3F
+    je .fn_3f
     cmp ah, 0x4C
     je int21_exit_common
     cmp ah, 0x4D
@@ -269,6 +275,241 @@ int21_handler:
     les bx, [ds:bx]
     pop ds
     pop ax
+    iret
+
+.fn_3d:
+    ; OPEN (read-only Phase 3.7): DS:DX = ASCIIZ name -> AX=handle(5..8), CF=0
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+
+    ; Copy ASCIIZ name from caller DS:DX into kernel sfn_raw_buf (max 63 bytes)
+    mov si, dx
+    push cs
+    pop es
+    mov di, sfn_raw_buf
+    mov cx, 63
+.fn3d_cp:
+    lodsb
+    stosb
+    test al, al
+    jz .fn3d_cp_done
+    loop .fn3d_cp
+    mov byte [es:di], 0
+.fn3d_cp_done:
+    push cs
+    pop ds
+    mov si, sfn_raw_buf
+    mov di, ext_empty
+    call parse_sfn_name
+    call load_fat_and_root
+    jc .fn3d_notfound
+    call find_root_entry
+    jc .fn3d_notfound
+    ; AX = first_cluster, DX = size_lo
+
+    ; Allocate a free file slot (0..3 -> handle 5..8)
+    mov bx, ftab
+    mov cx, 4
+    xor si, si
+.fn3d_slot:
+    cmp byte [bx], 0
+    je .fn3d_got_slot
+    add bx, 10
+    inc si
+    loop .fn3d_slot
+    mov ax, 0x0004              ; too many open files
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
+    iret
+.fn3d_got_slot:
+    mov byte [bx], 1            ; used
+    mov [bx + 2], ax            ; first_cluster
+    mov [bx + 4], ax            ; curr_cluster
+    mov [bx + 6], dx            ; size_lo
+    mov word [bx + 8], 0        ; pos_lo
+    mov ax, si
+    add ax, 5                   ; handle 5..8
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn3d_notfound:
+    mov ax, 0x0002              ; file not found
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
+    iret
+
+.fn_3e:
+    ; CLOSE: BX = handle (5..8)
+    push bx
+    push ds
+    push cs
+    pop ds
+    cmp bx, 5
+    jb .fn3e_bad
+    cmp bx, 8
+    ja .fn3e_bad
+    sub bx, 5
+    mov al, 10
+    mul bl
+    mov bx, ftab
+    add bx, ax
+    cmp byte [bx], 0
+    je .fn3e_bad
+    mov byte [bx], 0
+    pop ds
+    pop bx
+    call iret_clr_cf
+    iret
+.fn3e_bad:
+    mov ax, 0x0006              ; invalid handle
+    pop ds
+    pop bx
+    call iret_set_cf
+    iret
+
+.fn_3f:
+    ; READ: BX=handle, CX=count, DS:DX=caller buf -> AX=bytes read
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+
+    ; Save caller buffer ES:DI = caller DS:DX
+    push ds
+    pop es
+    mov di, dx
+    push cs
+    pop ds
+
+    cmp bx, 5
+    jb .fn3f_bad
+    cmp bx, 8
+    ja .fn3f_bad
+    sub bx, 5
+    mov al, 10
+    mul bl
+    mov si, ftab
+    add si, ax
+    cmp byte [si], 0
+    je .fn3f_bad
+
+    ; Clamp CX to remaining bytes (size_lo - pos_lo)
+    mov ax, [si + 6]
+    sub ax, [si + 8]
+    cmp ax, cx
+    jae .fn3f_cnt_ok
+    mov cx, ax
+.fn3f_cnt_ok:
+    mov word [read_total], 0
+    test cx, cx
+    jz .fn3f_done
+
+    call load_fat_and_root
+    jc .fn3f_bad
+
+    ; Loop reading chunks from curr_cluster
+.fn3f_loop:
+    test cx, cx
+    jz .fn3f_done
+    mov ax, [si + 4]            ; curr_cluster
+    cmp ax, 2
+    jb .fn3f_done
+    cmp ax, 0x0FF8
+    jae .fn3f_done
+
+    push ax
+    push cx
+    sub ax, 2
+    add ax, 11
+    mov cx, 1
+    mov dx, TMP_SEG
+    call fd_read_sectors
+    pop cx
+    pop ax
+    jc .fn3f_done
+
+    ; offset within cluster = pos_lo & 1023
+    mov bx, [si + 8]
+    and bx, 0x03FF
+    mov dx, 1024
+    sub dx, bx                  ; bytes left in cluster
+    cmp dx, cx
+    jbe .fn3f_chunk_ok
+    mov dx, cx
+.fn3f_chunk_ok:
+    ; Copy DX bytes from TMP_SEG:BX to ES:DI
+    push ax
+    push cx
+    push si
+    push ds
+    mov ax, TMP_SEG
+    mov ds, ax
+    mov si, bx
+    mov cx, dx
+    rep movsb
+    pop ds
+    pop si
+    pop cx
+    pop ax
+
+    add [si + 8], dx            ; pos_lo += dx
+    add [read_total], dx
+    sub cx, dx
+
+    ; If pos_lo hit cluster boundary, advance curr_cluster
+    test word [si + 8], 0x03FF
+    jnz .fn3f_loop
+    call next_fat12_cluster
+    mov [si + 4], ax
+    jmp .fn3f_loop
+
+.fn3f_done:
+    mov ax, [read_total]
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn3f_bad:
+    mov ax, 0x0006
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
     iret
 
 .fn_4d:
@@ -579,6 +820,8 @@ read_line:
     je .done
     cmp al, 0x08
     je .bs
+    cmp al, 0x09                ; TAB completion
+    je .tab
     cmp ah, 0x3A                ; UP arrow
     je .hist_up
     cmp ah, 0x3D                ; DOWN arrow
@@ -590,6 +833,10 @@ read_line:
     mov [cmd_buf + bx], al
     inc bx
     call con_putc
+    jmp .loop
+
+.tab:
+    call try_tab_complete
     jmp .loop
 
 .bs:
@@ -1401,6 +1648,121 @@ msg_help:    db "Commands: VER, DIR, TYPE, ECHO, CLS, HELP, <PROG>.COM (UP/DOWN 
 msg_bad_cmd: db "Bad command or file name", 0x0D, 0x0A, '$'
 msg_not_found: db "File not found", 0x0D, 0x0A, '$'
 msg_disk_err: db "Disk read error", 0x0D, 0x0A, '$'
+
+; try_tab_complete: BX = current cmd_buf len; appends first matching suffix.
+try_tab_complete:
+    push ax
+    push cx
+    push dx
+    push si
+    push di
+    push es
+
+    ; Find token start (after last space)
+    mov si, bx
+.find_sp:
+    test si, si
+    jz .sp_done
+    cmp byte [cmd_buf + si - 1], ' '
+    je .sp_done
+    dec si
+    jmp .find_sp
+.sp_done:
+    mov cx, bx
+    sub cx, si                  ; prefix length
+    test cx, cx
+    jz .done
+    cmp cx, 8
+    ja .done
+
+    ; Copy uppercased prefix to tab_pfx
+    mov di, tab_pfx
+    push cx
+.cp_pfx:
+    mov al, [cmd_buf + si]
+    cmp al, 'a'
+    jb .u_ok
+    cmp al, 'z'
+    ja .u_ok
+    sub al, 32
+.u_ok:
+    stosb
+    inc si
+    loop .cp_pfx
+    mov byte [di], 0
+    pop cx                      ; CX = prefix len
+
+    ; Try root directory filenames (8-byte base name match)
+    push cx
+    call load_fat_and_root
+    pop cx
+    jc .done
+    mov ax, ROOT_SEG
+    mov es, ax
+    xor si, si
+    mov dx, 192
+.dir_loop:
+    mov al, [es:si]
+    test al, al
+    jz .done
+    cmp al, 0xE5
+    je .dir_next
+    test byte [es:si + 11], 0x08
+    jnz .dir_next
+
+    ; Compare prefix against ES:SI[0..CX-1]
+    push cx
+    push si
+    mov di, tab_pfx
+.cmp:
+    mov al, [es:si]
+    cmp al, [di]
+    jne .cmp_fail
+    inc si
+    inc di
+    loop .cmp
+    pop si
+    pop cx
+    ; Match! Append remaining non-space base chars (up to 8)
+    mov di, cx
+.app:
+    cmp di, 8
+    jae .done
+    push bx
+    mov bx, si
+    add bx, di
+    mov al, [es:bx]
+    pop bx
+    cmp al, ' '
+    je .done
+    cmp bx, CMD_MAX - 1
+    jae .done
+    mov [cmd_buf + bx], al
+    inc bx
+    call con_putc
+    inc di
+    jmp .app
+.cmp_fail:
+    pop si
+    pop cx
+.dir_next:
+    add si, 32
+    dec dx
+    jnz .dir_loop
+
+.done:
+    pop es
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop ax
+    ret
+
+sfn_raw_buf: times 64 db 0
+tab_pfx:     times 12 db 0
+read_total:  dw 0
+ftab:        times 40 db 0    ; 4 slots * 10 bytes
 
 cmd_buf:     times CMD_MAX db 0
 tok_buf:     times 16 db 0
