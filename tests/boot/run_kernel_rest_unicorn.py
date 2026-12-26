@@ -41,7 +41,7 @@ def build_krest_com() -> bytes:
       [0201]: INT 25h CF (expect 0)
       [0202]: INT 25h buf[0] (expect 0xEB boot jmp)
       [0203]: INT 21h 5Ch lock valid handle 0 CF (expect 0)
-      [0204]: INT 21h 5Ch invalid handle 9 CF (expect 1)
+      [0204]: INT 21h 5Ch invalid handle 21 CF (expect 1)
       [0205]: INT 21h 5Ch invalid err AX lo (expect 0x06)
       [0206]: INT 21h 05h completed (expect 1)
       [0208]: magic 0x3500 (word)
@@ -65,8 +65,8 @@ def build_krest_com() -> bytes:
         # 3) INT 21h AH=5Ch valid handle 0 lock
         0xB8, 0x00, 0x5C, 0xBB, 0x00, 0x00, 0xCD, 0x21,
         0x9C, 0x58, 0x24, 0x01, 0xA2, 0x03, 0x02,
-        # 4) INT 21h AH=5Ch invalid handle 9 -> CF=1, AX=0006h
-        0xB8, 0x00, 0x5C, 0xBB, 0x09, 0x00, 0xCD, 0x21,
+        # 4) INT 21h AH=5Ch invalid handle 21 (0x15) -> CF=1, AX=0006h
+        0xB8, 0x00, 0x5C, 0xBB, 0x15, 0x00, 0xCD, 0x21,
         0x9C, 0x5B, 0x80, 0xE3, 0x01, 0x88, 0x1E, 0x04, 0x02,
         0xA2, 0x05, 0x02,
         # 5) INT 21h AH=05h printer output 'P'

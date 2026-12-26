@@ -19,6 +19,9 @@ PSP_SEG     equ 0x0080
 CMD_MAX     equ 76
 HIST_COUNT  equ 8
 HIST_STRIDE equ 80
+FTAB_SLOTS  equ 16
+FTAB_MAX_HDL equ (4 + FTAB_SLOTS)
+FTAB_BYTES  equ (FTAB_SLOTS * 12)
 
 kernel_entry:
     jmp relocator
@@ -1188,7 +1191,7 @@ int21_handler:
 
 .fn_5c:
     ; Record lock/unlock (single-tasking minimal contract, SPEC-0035)
-    cmp bx, 8
+    cmp bx, FTAB_MAX_HDL
     ja .fn5c_bad
     call iret_clr_cf
     iret
@@ -1542,7 +1545,7 @@ int21_handler:
 
     cmp bx, 5
     jb .fn40_bad
-    cmp bx, 8
+    cmp bx, FTAB_MAX_HDL
     ja .fn40_bad
     sub bx, 5
     mov al, 12
@@ -1904,7 +1907,7 @@ int21_handler:
     pop ds
     cmp bx, 5
     jb .fn42_bad
-    cmp bx, 8
+    cmp bx, FTAB_MAX_HDL
     ja .fn42_bad
     sub bx, 5
     push ax                     ; save origin AL
@@ -2062,7 +2065,7 @@ int21_handler:
     pop ds
     cmp bx, 5
     jb .fn68_ok
-    cmp bx, 8
+    cmp bx, FTAB_MAX_HDL
     ja .fn68_bad
     sub bx, 5
     mov al, 12
@@ -2241,8 +2244,8 @@ int21_handler:
     jmp .fn_43
 
 .fn_71a6:
-    ; LFN Get File Info by Handle: BX=handle (0..8), DS:DX=52-byte buffer
-    cmp bx, 8
+    ; LFN Get File Info by Handle: BX=handle (0..FTAB_MAX_HDL), DS:DX=52-byte buffer
+    cmp bx, FTAB_MAX_HDL
     ja .fn_71a6_bad
     push bx
     push cx
@@ -2401,6 +2404,10 @@ int21_handler:
     push cs
     pop ds
     mov si, sfn_raw_buf
+    call apply_path_drive
+    jc .l714e_none_nr
+    mov al, [cur_drive]
+    mov [lfn_ff_drive], al
     call strip_path_prefix
     call parse_wild_pat
     mov word [lfn_ff_idx], 0
@@ -2410,6 +2417,7 @@ int21_handler:
     jc .l714e_none
     call lfn_find_next_match
     jc .l714e_none
+    call restore_path_drive
     mov ax, 1                   ; search handle 1
     xor cx, cx
     pop es
@@ -2422,6 +2430,8 @@ int21_handler:
     call iret_clr_cf
     iret
 .l714e_none:
+    call restore_path_drive
+.l714e_none_nr:
     mov byte [lfn_sh_open], 0
     mov ax, 0x0012
     pop es
@@ -2451,10 +2461,16 @@ int21_handler:
     jne .l714f_none
     cmp byte [lfn_sh_open], 0
     je .l714f_none
+    mov al, [cur_drive]
+    push ax
+    mov al, [lfn_ff_drive]
+    mov [cur_drive], al
     call load_fat_and_root
-    jc .l714f_none
+    jc .l714f_pop_none
     call lfn_find_next_match
-    jc .l714f_none
+    jc .l714f_pop_none
+    pop ax
+    mov [cur_drive], al
     xor ax, ax
     xor cx, cx
     pop es
@@ -2466,6 +2482,9 @@ int21_handler:
     pop bx
     call iret_clr_cf
     iret
+.l714f_pop_none:
+    pop ax
+    mov [cur_drive], al
 .l714f_none:
     mov ax, 0x0012
     pop es
@@ -2587,6 +2606,8 @@ int21_handler:
     push cs
     pop ds
     mov si, sfn_raw_buf
+    call apply_path_drive
+    jc .fn43_nf_nr
     call strip_path_prefix
     ; Empty / "." / ".." -> root directory (0x0010)
     cmp byte [si], 0
@@ -2606,6 +2627,7 @@ int21_handler:
     jc .fn43_nf
     xor ch, ch
     mov cl, al
+    call restore_path_drive
     pop es
     pop ds
     pop di
@@ -2633,6 +2655,7 @@ int21_handler:
     mov [es:bx + 11], al
     pop es
     call sync_fat_and_root
+    call restore_path_drive
     pop es
     pop ds
     pop di
@@ -2643,6 +2666,7 @@ int21_handler:
     call iret_clr_cf
     iret
 .fn43_dir:
+    call restore_path_drive
     mov cx, 0x0010
     pop es
     pop ds
@@ -2654,6 +2678,8 @@ int21_handler:
     call iret_clr_cf
     iret
 .fn43_nf:
+    call restore_path_drive
+.fn43_nf_nr:
     mov ax, 0x0002
     pop es
     pop ds
@@ -2680,9 +2706,23 @@ int21_handler:
     test al, al
     jnz .fn5a_end
     dec si                      ; SI points to NUL terminator
+    ; Insert trailing '\' if buffer is non-empty and last char is not '\', '/', or ':'
+    cmp si, dx
+    je .fn5a_sep_ok
+    mov al, [si - 1]
+    cmp al, '\'
+    je .fn5a_sep_ok
+    cmp al, '/'
+    je .fn5a_sep_ok
+    cmp al, ':'
+    je .fn5a_sep_ok
+    mov byte [si], '\'
+    inc si
+.fn5a_sep_ok:
     mov bx, si                  ; BX = append offset
+    mov di, 256                 ; max collision retries
 .fn5a_try:
-    ; Append "TXXXXXXX.TMP\0" using tmp_seq
+    ; Append "T0000XX0.TMP\0" using tmp_seq
     mov si, bx
     mov byte [si], 'T'
     mov byte [si + 1], '0'
@@ -2713,7 +2753,10 @@ int21_handler:
     int 0x21
     jnc .fn5a_ok
     cmp ax, 0x0050
-    je .fn5a_try
+    jne .fn5a_err
+    dec di
+    jnz .fn5a_try
+.fn5a_err:
     pop si
     pop di
     pop bx
@@ -2755,6 +2798,8 @@ int21_handler:
     mov si, sfn_raw_buf
     call apply_path_drive
     jc .fn4e_none_norestore
+    mov al, [cur_drive]
+    mov [ff_drive], al
     call strip_path_prefix
     call parse_wild_pat
     mov word [ff_idx], 0
@@ -2798,10 +2843,16 @@ int21_handler:
     push es
     push cs
     pop ds
+    mov al, [cur_drive]
+    push ax
+    mov al, [ff_drive]
+    mov [cur_drive], al
     call load_fat_and_root
-    jc .fn4f_none
+    jc .fn4f_pop_none
     call find_next_match
-    jc .fn4f_none
+    jc .fn4f_pop_none
+    pop ax
+    mov [cur_drive], al
     xor ax, ax
     pop es
     pop ds
@@ -2812,6 +2863,9 @@ int21_handler:
     pop bx
     call iret_clr_cf
     iret
+.fn4f_pop_none:
+    pop ax
+    mov [cur_drive], al
 .fn4f_none:
     mov ax, 0x0012
     pop es
@@ -3441,8 +3495,8 @@ int21_handler:
     iret
 
 .fn_45:
-    ; DUP: BX = handle (0..8)
-    cmp bx, 8
+    ; DUP: BX = handle (0..FTAB_MAX_HDL)
+    cmp bx, FTAB_MAX_HDL
     ja .fn45_bad
     mov ax, bx
     call iret_clr_cf
@@ -3454,10 +3508,10 @@ int21_handler:
     iret
 
 .fn_46:
-    ; DUP2: BX = handle, CX = target (0..8)
-    cmp bx, 8
+    ; DUP2: BX = handle, CX = target (0..FTAB_MAX_HDL)
+    cmp bx, FTAB_MAX_HDL
     ja .fn45_bad
-    cmp cx, 8
+    cmp cx, FTAB_MAX_HDL
     ja .fn45_bad
     call iret_clr_cf
     iret
@@ -3487,13 +3541,16 @@ int21_handler:
     push cs
     pop ds
     mov si, sfn_raw_buf
+    call apply_path_drive
+    jc .fn5b_baddrv
     call strip_path_prefix
     mov di, ext_empty
     call parse_sfn_name
     call load_fat_and_root
-    jc .fn5b_exists
+    jc .fn5b_ioerr
     call find_root_entry_attr
     jnc .fn5b_exists
+    call restore_path_drive
     pop es
     pop ds
     pop di
@@ -3503,8 +3560,19 @@ int21_handler:
     pop bx
     jmp .fn_3c
 .fn5b_exists:
+    call restore_path_drive
     mov word [last_err_ax], 0x0050
     mov ax, 0x0050
+    jmp .fn5b_err_out
+.fn5b_ioerr:
+    call restore_path_drive
+    mov word [last_err_ax], 0x0005
+    mov ax, 0x0005
+    jmp .fn5b_err_out
+.fn5b_baddrv:
+    mov word [last_err_ax], 0x000F
+    mov ax, 0x000F
+.fn5b_err_out:
     pop es
     pop ds
     pop di
@@ -3542,11 +3610,13 @@ int21_handler:
     push cs
     pop ds
     mov si, sfn_raw_buf
+    call apply_path_drive
+    jc .fn3c_baddrv
     call strip_path_prefix
     mov di, ext_empty
     call parse_sfn_name
     call load_fat_and_root
-    jc .fn3c_fail
+    jc .fn3c_fail_r
 
     ; Check if file already exists; if so, free chain & reuse slot
     call find_root_entry_idx
@@ -3559,7 +3629,7 @@ int21_handler:
 
 .fn3c_new:
     call find_free_root_slot
-    jc .fn3c_fail
+    jc .fn3c_fail_r
     ; DX = dir_idx
 
 .fn3c_init_ent:
@@ -3585,7 +3655,7 @@ int21_handler:
 
     ; Allocate handle slot (ftab: 12 bytes/slot)
     mov bx, ftab
-    mov cx, 4
+    mov cx, FTAB_SLOTS
     xor si, si
 .fn3c_slot:
     cmp byte [bx], 0
@@ -3593,6 +3663,7 @@ int21_handler:
     add bx, 12
     inc si
     loop .fn3c_slot
+    call restore_path_drive
     mov word [last_err_ax], 0x0004
     mov ax, 0x0004
     jmp .fn3c_err_out
@@ -3606,6 +3677,11 @@ int21_handler:
     mov [bx + 10], dx           ; dir_idx
     mov ax, dx
     call mark_root_dirty_idx
+    cmp byte [cs:path_drv_switched], 1
+    jne .fn3c_no_flush
+    call flush_dirty_meta
+.fn3c_no_flush:
+    call restore_path_drive
     mov ax, si
     add ax, 5
     pop es
@@ -3618,6 +3694,12 @@ int21_handler:
     call iret_clr_cf
     iret
 
+.fn3c_baddrv:
+    mov word [last_err_ax], 0x000F
+    mov ax, 0x000F
+    jmp .fn3c_err_out
+.fn3c_fail_r:
+    call restore_path_drive
 .fn3c_fail:
     mov word [last_err_ax], 0x0005
     mov ax, 0x0005
@@ -3671,9 +3753,9 @@ int21_handler:
     call restore_path_drive
     ; AX = first_cluster, DX = size_lo
 
-    ; Allocate a free file slot (0..3 -> handle 5..8, 12 bytes/slot)
+    ; Allocate a free file slot (0..FTAB_SLOTS-1 -> handle 5..FTAB_MAX_HDL, 12 bytes/slot)
     mov bx, ftab
-    mov cx, 4
+    mov cx, FTAB_SLOTS
     xor si, si
 .fn3d_slot:
     cmp byte [bx], 0
@@ -3732,7 +3814,7 @@ int21_handler:
     pop ds
     cmp bx, 5
     jb .fn3e_bad
-    cmp bx, 8
+    cmp bx, FTAB_MAX_HDL
     ja .fn3e_bad
     sub bx, 5
     mov al, 12
@@ -3774,7 +3856,7 @@ int21_handler:
 
     cmp bx, 5
     jb .fn3f_bad
-    cmp bx, 8
+    cmp bx, FTAB_MAX_HDL
     ja .fn3f_bad
     sub bx, 5
     mov al, 12
@@ -5811,7 +5893,7 @@ lfn_alloc_handle:
     push cx
     push si
     mov bx, ftab
-    mov cx, 4
+    mov cx, FTAB_SLOTS
     xor si, si
 .ah_l:
     cmp byte [cs:bx], 0
@@ -6192,7 +6274,7 @@ reset_proc_state:
     push cs
     pop es
     mov di, ftab
-    mov cx, 48
+    mov cx, FTAB_BYTES
     xor al, al
     rep stosb
     mov word [tmp_cache_cl], 0
@@ -7875,6 +7957,7 @@ lfn_fsname:  db "FAT12", 0
 lfn_sh_open: db 0
 lfn_tmp_ok:  db 0
 lfn_ff_idx:  dw 0
+lfn_ff_drive: db 0
 lfn_fd_off:  dw 0
 lfn_fd_seg:  dw 0
 verify_flag: db 0
@@ -7889,6 +7972,7 @@ last_err_ax: dw 0
 dta_off:     dw 0x0080
 dta_seg:     dw PSP_SEG
 ff_idx:      dw 0
+ff_drive:    db 0
 ff_attr:     dw 0
 ff_pat:      times 11 db ' '
 ff_tmp_attr: db 0
@@ -8138,7 +8222,7 @@ disk_data_lba:      dw 11
 disk_max_cl:        dw 1223
 hdd_fat_cached_sec: dw 0xFFFF
 hdd_fat_sec_dirty:  db 0
-ftab:        times 48 db 0    ; 4 slots * 12 bytes
+ftab:        times FTAB_BYTES db 0 ; FTAB_SLOTS * 12 bytes
 
 cmd_buf:     times CMD_MAX db 0
 tok_buf:     times 16 db 0

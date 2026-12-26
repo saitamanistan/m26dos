@@ -13,7 +13,9 @@
 | `AH/AX` | 機能 | 入力 | 出力 |
 |---|---|---|---|
 | `4301h` | Set File Attributes | `DS:DX`=ASCIIZ, `CX`=new attr | 既存ディレクトリエントリの `attr` バイトを更新（`0x10`/`0x08` 保護ビット維持）し `ROOT` 同期、`CF=0`（不在時 `CF=1, AX=02h`） |
-| `5Ah` | Create Temporary File | `DS:DX`=ASCIIZ ディレクトリ/プレフィックスバッファ（書き込み可）, `CX`=attr | 一意な 8.3 名（`T0000001.TMP` 等）を `DS:DX` 末尾へ追記して作成、`AX`=handle, `CF=0` |
+| `5Ah` | Create Temporary File | `DS:DX`=ASCIIZ ディレクトリ/プレフィックスバッファ（書き込み可）, `CX`=attr | バッファが空でなく末尾が `\` / `/` / `:` 以外なら `\` を補完し、一意な 8.3 名（`T0000XX0.TMP` 等）を末尾へ追記して `AH=5Bh` で作成、`AX`=handle, `CF=0`。衝突リトライは最大 256 回とし、解決不能時は `CF=1` で返す（無限ループしない）。 |
+| `5Bh` | Create New File (exclusive) | `DS:DX`=ASCIIZ, `CX`=attr | 先頭 `"X:"` があれば `cur_drive` を一時切替して処理後に復元する。無効ドライブやディスク読込失敗時は `AX=0050h`（既存衝突）ではなくエラー（`AX=000Fh` / `0005h` 等）で `CF=1` を返す。既存ファイルがある場合は `CF=1, AX=0050h`。 |
+| `3Ch` | Create / Truncate File | `DS:DX`=ASCIIZ, `CX`=attr | 先頭 `"X:"` があれば `cur_drive` を一時切替して処理後に復元する。無効ドライブは `CF=1, AX=000Fh`。 |
 | `7143h` | LFN Get/Set File Attributes | `BL=00h` (get) / `01h` (set), `DS:DX`=ASCIIZ, `CX`=attr | `4300h`/`4301h` と同等の結果（`CF=0`/`1`） |
 
 ## 3. `UNVERIFIED`
