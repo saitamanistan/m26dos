@@ -1600,7 +1600,11 @@ int21_handler:
     mov ax, [si + 2]            ; first_cluster
     test cx, cx
     jz .fn42_cl_done
+    push ax
+    push cx
     call load_fat_and_root
+    pop cx
+    pop ax
 .fn42_step:
     call next_fat12_cluster
     loop .fn42_step
