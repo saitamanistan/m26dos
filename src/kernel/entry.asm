@@ -55,6 +55,8 @@ kernel_body:
     mov [es:0x20 * 4 + 2], cs
     mov word [es:0x21 * 4], int21_handler
     mov [es:0x21 * 4 + 2], cs
+    mov word [es:0x28 * 4], int28_handler
+    mov [es:0x28 * 4 + 2], cs
     mov word [es:0x29 * 4], int29_handler
     mov [es:0x29 * 4 + 2], cs
     mov word [es:0x2F * 4], int2f_handler
@@ -133,6 +135,10 @@ shell_loop:
 int20_handler:
     xor al, al
     jmp int21_exit_common
+
+int28_handler:
+    ; DOS idle interrupt (called by TSRs / VZ filer while polling keyboard)
+    iret
 
 intdc_handler:
     ; Minimal PC-98 DOS INT DCh stub (satisfies PC-98 mode detection; full INT DCh pending)

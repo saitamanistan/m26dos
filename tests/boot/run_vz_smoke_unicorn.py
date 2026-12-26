@@ -113,7 +113,16 @@ def main() -> int:
     bang_cnt = sum(1 for i in range(2000) if raw_ch[i * 2] == 0x21)
     assert bang_cnt == 0, f"TVRAM corruption detected: {bang_cnt} '!' (0x21) chars"
     assert "Illegal mode!" not in text
-    print("PASS: VZ.COM 1.60 filer UI clean (menu + KERNEL  .SYS + <End of Dir> + bytes free, 0 TVRAM corruptions)")
+
+    # Verify keyboard responsiveness (INT 28h idle loop): Down arrow moves highlight row 2 -> row 3
+    run_slice(machine, bios_harness, 300_000)
+    assert machine.uc.mem_read(0xA2000 + 2 * 160 + 4, 1)[0] == 0xC9, "row 2 not initially highlighted"
+    machine.kbd_rx += bytes([0x3D])  # PC-98 Down arrow make code
+    machine._intr_hook(machine.uc, 0x09, None)
+    for _ in range(10):
+        run_slice(machine, bios_harness, 300_000)
+    assert machine.uc.mem_read(0xA2000 + 3 * 160 + 4, 1)[0] == 0xC9, "Down arrow did not move highlight to row 3"
+    print("PASS: VZ.COM 1.60 filer UI clean + Down arrow moves cursor (row 2 -> row 3)")
     return 0
 
 
