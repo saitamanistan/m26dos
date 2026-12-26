@@ -98,14 +98,23 @@ def main() -> int:
     text, _, ok = run_until(
         m,
         bios_harness,
-        lambda t: "TWO PANE FILE MANAGER" in t and "KERNEL.SYS" in t and "VZ.DEF" in t,
+        lambda t: "FILE MANAGER" in t and "KERNEL.SYS" in t and "VZ.DEF" in t,
         25_000_000,
     )
     assert ok, f"MC98 UI did not open:\n{text}"
 
     # Press F10 (PC-98 make=0x6B) to exit cleanly back to A:\>
+    # Newer MC98.EXE prompts "Exit MC98? Y/N" before exiting.
     send_scancode(m, bios_harness, 0x6B)
-    text, _, ok = run_until(m, bios_harness, lambda t: PROMPT in t and "TWO PANE FILE MANAGER" not in t, 15_000_000)
+    text, _, ok = run_until(
+        m,
+        bios_harness,
+        lambda t: ("Exit MC98?" in t) or (PROMPT in t and "FILE MANAGER" not in t),
+        15_000_000,
+    )
+    if ok and "Exit MC98?" in text:
+        send_text(m, bios_harness, "y")
+        text, _, ok = run_until(m, bios_harness, lambda t: PROMPT in t and "FILE MANAGER" not in t, 15_000_000)
     assert ok, f"MC98 did not exit to A:\\> on F10:\n{text}"
 
     # Verify blinking cursor restored by shell_loop (WA_CRT_CURON=1, WA_CRT_BLINK=1)
