@@ -20,11 +20,11 @@
 |---|---|---|---|---|
 | `20h` | プログラム終了 | P0 | **Implemented** | `PSP` 終了 → シェル復帰（`spec-21-core.md`） |
 | `21h` | DOS システムコール | P0 | **Implemented** | メインディスパッチャ |
-| `22h` | 終了アドレス | P0 | Absent | 親プロセス復帰先（PSP `0Ah`） |
-| `23h` | `Ctrl+C` / `Ctrl+Break` ハンドラ | P1 | Absent | `COMMAND.COM` / VZ 復帰 |
-| `24h` | 致命的エラーハンドラ | P1 | Absent | ディスク未挿入・書込保護等 |
-| `25h` | 絶対ディスク読み取り | P2 | Absent | `UNVERIFIED`: 32bit セクタ番号拡張 |
-| `26h` | 絶対ディスク書き込み | P2 | Absent | 同上 |
+| `22h` | 終了アドレス | P0 | **Implemented** | `int20_handler`（`spec-21-kernel-rest.md`） |
+| `23h` | `Ctrl+C` / `Ctrl+Break` ハンドラ | P1 | **Implemented** | 既定 `iret`（`spec-21-kernel-rest.md`） |
+| `24h` | 致命的エラーハンドラ | P1 | **Implemented** | 既定 Fail `AL=03h`（`spec-21-kernel-rest.md`） |
+| `25h` | 絶対ディスク読み取り | P2 | **Implemented** | `retf` 元フラグ保持（`spec-21-kernel-rest.md`） |
+| `26h` | 絶対ディスク書き込み | P2 | **Implemented** | 同上 |
 | `27h` | 常駐終了 (TSR) | P1 | **Implemented** | `spec-21-tsr.md` (`run_tsr_unicorn.py`) |
 | `28h` | アイドル割り込み | P2 | **Implemented** | `iret`（VZ ファイラ待機） |
 | `29h` | 高速コンソール出力 | P1 | **Implemented** | Shift_JIS 漢字 2 セル出力対応 |
@@ -43,7 +43,7 @@
 | `00h` | プログラム終了 | P0 | **Implemented** | `INT 20h` 相当 |
 | `01h` | エコー付き文字入力 | P0 | **Implemented** | |
 | `02h` | 1 文字出力 | P0 | **Implemented** | Shift_JIS 漢字対応 |
-| `05h` | プリンタ出力 | P2 | Absent | PC-98 `INT 1Ah` 連携 |
+| `05h` | プリンタ出力 | P2 | **Implemented** | PC-98 `INT 1Ah AH=01h` 連携（`spec-21-kernel-rest.md`） |
 | `06h` | 直接コンソール入出力 | P0 | **Implemented** | `DL=FFh` 入力 / 他出力 |
 | `07h` | 直接文字入力（エコーなし） | P0 | **Implemented** | |
 | `08h` | 文字入力（エコーなし） | P0 | **Implemented** | |
@@ -73,9 +73,9 @@
 | AH/AX | 機能 | 優先度 | ステータス | 備考 |
 |---|---|---|---|---|
 | `25h` | 割り込みベクタ設定 | P0 | **Implemented** | |
-| `2Ah` | 日付取得 | P0 | **Stub** | 決定的固定値（PC-98 `INT 1Ah` RTC 連携は `UNVERIFIED`） |
+| `2Ah` | 日付取得 | P0 | **Implemented** | PC-98 `INT 1Ch AH=00h` RTC 連携（`spec-21-rtc.md`） |
 | `2Bh` | 日付設定 | P2 | **Implemented** | 範囲検証 (`AL=00h`/`FFh`) |
-| `2Ch` | 時刻取得 | P0 | **Stub** | 同上 |
+| `2Ch` | 時刻取得 | P0 | **Implemented** | PC-98 `INT 1Ch AH=00h` RTC 連携（`spec-21-rtc.md`） |
 | `2Dh` | 時刻設定 | P2 | **Implemented** | 範囲検証 (`AL=00h`/`FFh`) |
 | `2Eh` | ベリファイフラグ設定 | P2 | **Implemented** | |
 | `30h` | DOS バージョン取得 | P0 | **Implemented** | `3.30`（PC-98 OEM `BH` 値は `UNVERIFIED`） |
@@ -113,7 +113,7 @@
 | `57h` | ファイル日時取得/設定 | P1 | **Stub** | `5700h` 固定 `0` |
 | `5Ah` | 一時ファイル作成 | P2 | **Implemented** | `spec-21-attr-tmp.md` (`DOSCHK4`) |
 | `5Bh` | 新規ファイル作成（排他） | P2 | **Implemented** | 既存時 `AX=0050h, CF=1` |
-| `5Ch` | レコードロック | P2 | Absent | |
+| `5Ch` | レコードロック | P2 | **Implemented** | 単一タスク最小契約（`spec-21-kernel-rest.md`） |
 | `60h` | パス正規化 (`TRUENAME`) | P1 | **Stub** | `"A:\<NAME>"` |
 | `68h` | `FFLUSH` | P1 | **Implemented** | |
 

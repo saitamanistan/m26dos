@@ -47,11 +47,14 @@ def type_command(machine, bios_harness, command):
         for make in bios_harness._key_bytes(ch):
             machine.kbd_rx += bytes([make])
             machine._intr_hook(machine.uc, 0x09, None)
-            run_slice(machine, bios_harness, 100_000)
-        run_slice(machine, bios_harness, 300_000)
+            if make < 0x70:
+                machine.kbd_rx += bytes([make | 0x80])
+                machine._intr_hook(machine.uc, 0x09, None)
+            run_slice(machine, bios_harness, 200_000)
+        run_slice(machine, bios_harness, 400_000)
 
 
-def dump_screen(text, rows=12):
+def dump_screen(text, rows=20):
     for r in range(rows):
         line = text[r * 80 : (r + 1) * 80].rstrip()
         if line:
@@ -123,7 +126,7 @@ def main():
     text, _, ok = run_until(
         machine,
         bios_harness,
-        lambda t: "hello-m26dos" in t and t.count(PROMPT) >= 4,
+        lambda t: "A:\\>ECHO hello-m26dos" in t and "\nhello-m26dos" not in t and "hello-m26dos" in t[t.index("ECHO hello-m26dos") + 17:] and t.count(PROMPT) >= 2,
         limit=10_000_000,
     )
     if not ok:

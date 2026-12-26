@@ -55,6 +55,16 @@ kernel_body:
     mov [es:0x20 * 4 + 2], cs
     mov word [es:0x21 * 4], int21_handler
     mov [es:0x21 * 4 + 2], cs
+    mov word [es:0x22 * 4], int20_handler
+    mov [es:0x22 * 4 + 2], cs
+    mov word [es:0x23 * 4], int23_handler
+    mov [es:0x23 * 4 + 2], cs
+    mov word [es:0x24 * 4], int24_handler
+    mov [es:0x24 * 4 + 2], cs
+    mov word [es:0x25 * 4], int25_handler
+    mov [es:0x25 * 4 + 2], cs
+    mov word [es:0x26 * 4], int26_handler
+    mov [es:0x26 * 4 + 2], cs
     mov word [es:0x27 * 4], int27_handler
     mov [es:0x27 * 4 + 2], cs
     mov word [es:0x28 * 4], int28_handler
@@ -162,6 +172,158 @@ int27_handler:
 int28_handler:
     ; DOS idle interrupt (called by TSRs / VZ filer while polling keyboard)
     iret
+
+int23_handler:
+    ; Default Ctrl+C / Ctrl+Break handler (SPEC-0035)
+    iret
+
+int24_handler:
+    ; Default Critical Error handler: AL=03h (Fail) (SPEC-0035)
+    mov al, 0x03
+    iret
+
+; int25_handler / int26_handler: Absolute Disk Read / Write (SPEC-0035)
+; Input: AL=drive (0=A:, 1=B:), CX=count, DX=start LBA, DS:BX=caller buffer
+; Contract: leaves original FLAGS word on caller stack (caller does popf / add sp, 2)
+int25_handler:
+    push ax
+    xor ah, ah                  ; 0 = READ
+    jmp int25_26_common
+
+int26_handler:
+    push ax
+    mov ah, 1                   ; 1 = WRITE
+
+int25_26_common:
+    ; Stack at entry here: [saved AX][IP][CS][FLAGS]
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push bp
+    push ds
+    push es
+    sti
+
+    mov si, ax                  ; SI lo = drive, SI hi = 0(read)/1(write)
+    push cs
+    pop ds
+    mov al, [cur_drive]
+    push ax                     ; save cur_drive
+    mov ax, si
+    cmp al, 1
+    ja .abs_err
+    mov [cur_drive], al
+
+    ; Bounce one sector at a time through TMP_SEG:0000 for arbitrary DS:BX offset
+    ; Recover caller DS:BX from stack
+    mov bp, sp
+    ; Stack: [saved cur_drv][es][ds][bp][di][si][dx][cx][bx][ax][ip][cs][flags]
+    mov di, bx                  ; caller offset
+    mov es, [bp + 4]            ; caller DS
+    ; CX = count, DX = start LBA
+    mov ax, dx                  ; AX = LBA
+.abs_loop:
+    test cx, cx
+    jz .abs_ok
+    push ax
+    push cx
+    mov dx, TMP_SEG
+    mov cx, 1
+    mov bx, si
+    test bh, bh
+    jnz .abs_write
+    call fd_read_sectors
+    jc .abs_pop_err
+    ; Copy 1024B (or 512B on HDD) from TMP_SEG:0000 -> caller ES:DI
+    push ds
+    push es
+    push si
+    push di
+    mov ax, TMP_SEG
+    mov ds, ax
+    xor si, si
+    mov cx, 512
+    cmp byte [cs:disk_is_hdd], 1
+    jne .cp_rd
+    mov cx, 256
+.cp_rd:
+    cld
+    rep movsw
+    pop di
+    pop si
+    pop es
+    pop ds
+    jmp .abs_adv
+.abs_write:
+    ; Copy 1024B (or 512B on HDD) from caller ES:DI -> TMP_SEG:0000
+    push ds
+    push es
+    push si
+    push di
+    push es
+    pop ds
+    mov si, di
+    mov ax, TMP_SEG
+    mov es, ax
+    xor di, di
+    mov cx, 512
+    cmp byte [cs:disk_is_hdd], 1
+    jne .cp_wr
+    mov cx, 256
+.cp_wr:
+    cld
+    rep movsw
+    pop di
+    pop si
+    pop es
+    pop ds
+    call fd_write_sectors
+    jc .abs_pop_err
+.abs_adv:
+    pop cx
+    pop ax
+    inc ax
+    add di, 1024
+    cmp byte [cs:disk_is_hdd], 1
+    jne .adv_ok
+    sub di, 512
+.adv_ok:
+    dec cx
+    jmp .abs_loop
+.abs_pop_err:
+    pop cx
+    pop ax
+.abs_err:
+    pop ax
+    mov [cur_drive], al
+    pop es
+    pop ds
+    pop bp
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    mov ax, 0x0207
+    stc
+    retf
+.abs_ok:
+    pop ax
+    mov [cur_drive], al
+    pop es
+    pop ds
+    pop bp
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    clc
+    retf
 
 intdc_handler:
     ; PC-98 DOS INT DCh function/editing key table (SPEC-0029)
@@ -856,6 +1018,8 @@ int21_handler:
     je .fn_01
     cmp ah, 0x02
     je .fn_02
+    cmp ah, 0x05
+    je .fn_05
     cmp ah, 0x06
     je .fn_06
     cmp ah, 0x07
@@ -974,6 +1138,8 @@ int21_handler:
     je .fn_5a
     cmp ah, 0x5B
     je .fn_5b
+    cmp ah, 0x5C
+    je .fn_5c
     cmp ah, 0x60
     je .fn_60
     cmp ah, 0x62
@@ -1005,6 +1171,31 @@ int21_handler:
     call kbd_echo_al
     pop ax
     mov al, dl
+    iret
+
+.fn_05:
+    ; Printer output: DL = char -> only call PC-98 INT 1Ah if printer READY (port 42h bit 2)
+    push ax
+    in al, 0x42
+    test al, 0x04
+    jz .fn05_done
+    mov al, dl
+    mov ah, 0x30                ; PC-98 INT 1Ah printer char out
+    int 0x1A
+.fn05_done:
+    pop ax
+    iret
+
+.fn_5c:
+    ; Record lock/unlock (single-tasking minimal contract, SPEC-0035)
+    cmp bx, 8
+    ja .fn5c_bad
+    call iret_clr_cf
+    iret
+.fn5c_bad:
+    mov word [cs:last_err_ax], 0x0006
+    mov ax, 0x0006
+    call iret_set_cf
     iret
 
 .fn_06:
