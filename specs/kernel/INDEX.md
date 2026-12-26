@@ -93,12 +93,12 @@
 | `39h` | ディレクトリ作成 (`MKDIR`) | P0 | **Absent** | 次バッチ（書込系） |
 | `3Ah` | ディレクトリ削除 (`RMDIR`) | P0 | **Absent** | 次バッチ（書込系） |
 | `3Bh` | カレントディレクトリ変更 (`CHDIR`) | P0 | **Absent** | 次バッチ（書込系） |
-| `3Ch` | ファイル作成 (`CREAT`) | P0 | **Absent** | 次バッチ（書込系） |
+| `3Ch` | ファイル作成 (`CREAT`) | P0 | **Implemented** | 既存切詰・新規確保・FAT1/2/ROOT 同期 |
 | `3Dh` | ファイルオープン (`OPEN`) | P0 | **Implemented** | 読込専用・パスプレフィックス除去対応 |
 | `3Eh` | ファイルクローズ (`CLOSE`) | P0 | **Implemented** | |
 | `3Fh` | ファイル読み取り (`READ`) | P0 | **Implemented** | FAT12 クラスタ横断読込 |
-| `40h` | ファイル書き込み (`WRITE`) | P0 | **Absent** | 次バッチ（書込系・`CON` 出力含む） |
-| `41h` | ファイル削除 (`UNLINK`) | P0 | **Absent** | 次バッチ（書込系） |
+| `40h` | ファイル書き込み (`WRITE`) | P0 | **Implemented** | `CON` 出力 + FAT12 クラスタ確保・書込 |
+| `41h` | ファイル削除 (`UNLINK`) | P0 | **Implemented** | `0xE5` + FAT12 チェーン解放 |
 | `42h` | ファイルポインタ移動 (`LSEEK`) | P0 | **Implemented** | `SET`/`CUR`/`END` |
 | `43h` | ファイル属性取得/設定 (`CHMOD`) | P0 | **Stub** | `4300h` 取得のみ実装 |
 | `44h` | デバイス `IOCTL` | P1 | **Stub** | `4400h` CON/Disk 判定 |
@@ -107,7 +107,7 @@
 | `47h` | カレントディレクトリ取得 | P0 | **Implemented** | ルート `""` |
 | `4Eh` | ファイル検索開始 (`FindFirst`) | P0 | **Implemented** | ワイルドカード・43B FindData |
 | `4Fh` | ファイル検索継続 (`FindNext`) | P0 | **Implemented** | |
-| `56h` | ファイル名変更 (`RENAME`) | P0 | **Absent** | 次バッチ（書込系） |
+| `56h` | ファイル名変更 (`RENAME`) | P0 | **Implemented** | SFN 置換 + ROOT 同期 |
 | `57h` | ファイル日時取得/設定 | P1 | **Stub** | `5700h` 固定 `0` |
 | `5Ah` / `5Bh` | 一時/新規ファイル作成 | P2 | Absent | |
 | `5Ch` | レコードロック | P2 | Absent | |

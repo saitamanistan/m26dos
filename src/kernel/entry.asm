@@ -269,12 +269,18 @@ int21_handler:
     je .fn_37
     cmp ah, 0x38
     je .fn_38
+    cmp ah, 0x3C
+    je .fn_3c
     cmp ah, 0x3D
     je .fn_3d
     cmp ah, 0x3E
     je .fn_3e
     cmp ah, 0x3F
     je .fn_3f
+    cmp ah, 0x40
+    je .fn_40
+    cmp ah, 0x41
+    je .fn_41
     cmp ah, 0x42
     je .fn_42
     cmp ah, 0x43
@@ -303,6 +309,8 @@ int21_handler:
     je .fn_62
     cmp ah, 0x54
     je .fn_54
+    cmp ah, 0x56
+    je .fn_56
     cmp ah, 0x57
     je .fn_57
     cmp ah, 0x58
@@ -567,6 +575,381 @@ int21_handler:
     call iret_clr_cf
     iret
 
+.fn_40:
+    ; WRITE: BX=handle, CX=count, DS:DX=caller buf -> AX=bytes written
+    cmp bx, 1
+    je .fn40_con
+    cmp bx, 2
+    je .fn40_con
+
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+
+    ; Save caller buf ES:DI = caller DS:DX
+    push ds
+    pop es
+    mov di, dx
+    push cs
+    pop ds
+
+    cmp bx, 5
+    jb .fn40_bad
+    cmp bx, 8
+    ja .fn40_bad
+    sub bx, 5
+    mov al, 12
+    mul bl
+    mov si, ftab
+    add si, ax
+    cmp byte [si], 0
+    je .fn40_bad
+
+    mov word [read_total], 0
+    test cx, cx
+    jz .fn40_done
+
+    call load_fat_and_root
+    jc .fn40_bad
+
+.fn40_loop:
+    test cx, cx
+    jz .fn40_sync
+    ; Ensure curr_cluster is allocated
+    mov ax, [si + 4]
+    cmp ax, 2
+    jae .fn40_have_cl
+    call alloc_free_cluster
+    jc .fn40_sync
+    mov [si + 2], ax            ; first_cluster
+    mov [si + 4], ax            ; curr_cluster
+    ; Update dir entry first_cluster if dir_idx valid
+    mov bx, [si + 10]
+    cmp bx, 192
+    jae .fn40_have_cl
+    push ax
+    push es
+    mov dx, ROOT_SEG
+    mov es, dx
+    push cx
+    mov cl, 5
+    shl bx, cl
+    pop cx
+    mov [es:bx + 26], ax
+    pop es
+    pop ax
+
+.fn40_have_cl:
+    ; Read existing cluster into TMP_SEG (safe for partial writes)
+    push ax
+    push cx
+    sub ax, 2
+    add ax, 11
+    mov cx, 1
+    mov dx, TMP_SEG
+    call fd_read_sectors
+    pop cx
+    pop ax
+    jc .fn40_sync
+
+    ; offset within cluster = pos_lo & 1023
+    mov bx, [si + 8]
+    and bx, 0x03FF
+    mov dx, 1024
+    sub dx, bx
+    cmp dx, cx
+    jbe .fn40_chk_ok
+    mov dx, cx
+.fn40_chk_ok:
+    ; Copy DX bytes from caller ES:DI to TMP_SEG:BX
+    push ax
+    push cx
+    push si
+    push ds
+    push es
+    push di
+    ; src = ES:DI, dst = TMP_SEG:BX
+    push es
+    pop ds
+    mov si, di
+    mov ax, TMP_SEG
+    mov es, ax
+    mov di, bx
+    mov cx, dx
+    rep movsb
+    pop di
+    add di, dx
+    pop es
+    pop ds
+    pop si
+    pop cx
+    pop ax
+
+    ; Write cluster back to disk
+    push ax
+    push cx
+    sub ax, 2
+    add ax, 11
+    mov cx, 1
+    mov dx, TMP_SEG
+    call fd_write_sectors
+    pop cx
+    pop ax
+    jc .fn40_sync
+
+    add [si + 8], dx            ; pos_lo += dx
+    add [read_total], dx
+    sub cx, dx
+    mov bx, [si + 8]
+    cmp bx, [si + 6]
+    jbe .fn40_sz_ok
+    mov [si + 6], bx            ; size_lo = pos_lo
+.fn40_sz_ok:
+    ; If crossed cluster boundary and more bytes remain, allocate next cluster
+    test cx, cx
+    jz .fn40_sync
+    test word [si + 8], 0x03FF
+    jnz .fn40_loop
+    push ax
+    call next_fat12_cluster
+    cmp ax, 2
+    jb .fn40_alloc_next
+    cmp ax, 0x0FF8
+    jae .fn40_alloc_next
+    add sp, 2
+    mov [si + 4], ax
+    jmp .fn40_loop
+.fn40_alloc_next:
+    call alloc_free_cluster
+    pop bx                      ; prev cluster
+    jc .fn40_sync
+    push ax
+    mov dx, ax
+    mov ax, bx
+    call set_fat12_cluster
+    pop ax
+    mov [si + 4], ax
+    jmp .fn40_loop
+
+.fn40_sync:
+    ; Update directory entry size_lo if valid
+    mov bx, [si + 10]
+    cmp bx, 192
+    jae .fn40_done
+    push es
+    mov dx, ROOT_SEG
+    mov es, dx
+    mov cl, 5
+    shl bx, cl
+    mov ax, [si + 6]
+    mov [es:bx + 28], ax
+    mov word [es:bx + 30], 0
+    pop es
+    call sync_fat_and_root
+
+.fn40_done:
+    mov ax, [read_total]
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn40_bad:
+    mov word [last_err_ax], 0x0006
+    mov ax, 0x0006
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
+    iret
+
+.fn40_con:
+    push ax
+    push cx
+    push si
+    mov si, dx
+    test cx, cx
+    jz .fn40_con_done
+.fn40_con_loop:
+    lodsb
+    call kbd_echo_al
+    loop .fn40_con_loop
+.fn40_con_done:
+    pop si
+    pop cx
+    pop ax
+    mov ax, cx
+    call iret_clr_cf
+    iret
+
+.fn_41:
+    ; UNLINK: DS:DX=ASCIIZ name
+    push bx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+
+    mov si, dx
+    push cs
+    pop es
+    mov di, sfn_raw_buf
+    mov cx, 63
+.fn41_cp:
+    lodsb
+    stosb
+    test al, al
+    jz .fn41_cp_done
+    loop .fn41_cp
+    mov byte [es:di], 0
+.fn41_cp_done:
+    push cs
+    pop ds
+    mov si, sfn_raw_buf
+    call strip_path_prefix
+    mov di, ext_empty
+    call parse_sfn_name
+    call load_fat_and_root
+    jc .fn41_nf
+    call find_root_entry_idx
+    jc .fn41_nf
+    ; AX=first_cluster, DX=dir_idx
+    push dx
+    call free_fat12_chain
+    pop dx
+    mov ax, ROOT_SEG
+    mov es, ax
+    mov cl, 5
+    shl dx, cl
+    mov di, dx
+    mov byte [es:di], 0xE5      ; mark deleted
+    call sync_fat_and_root
+    xor ax, ax
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn41_nf:
+    mov word [last_err_ax], 0x0002
+    mov ax, 0x0002
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop bx
+    call iret_set_cf
+    iret
+
+.fn_56:
+    ; RENAME: DS:DX=old name, ES:DI=new name
+    push bx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+
+    ; Copy old name (caller DS:DX) -> sfn_raw_buf
+    push es
+    push di
+    mov si, dx
+    push cs
+    pop es
+    mov di, sfn_raw_buf
+    mov cx, 63
+.fn56_c1:
+    lodsb
+    stosb
+    test al, al
+    jz .fn56_c1_done
+    loop .fn56_c1
+    mov byte [es:di], 0
+.fn56_c1_done:
+    pop di
+    pop es
+
+    ; Copy new name (caller ES:DI) -> new_raw_buf
+    push es
+    pop ds
+    mov si, di
+    push cs
+    pop es
+    mov di, new_raw_buf
+    mov cx, 63
+.fn56_c2:
+    lodsb
+    stosb
+    test al, al
+    jz .fn56_c2_done
+    loop .fn56_c2
+    mov byte [es:di], 0
+.fn56_c2_done:
+
+    push cs
+    pop ds
+    mov si, sfn_raw_buf
+    call strip_path_prefix
+    mov di, ext_empty
+    call parse_sfn_name
+    call load_fat_and_root
+    jc .fn56_nf
+    call find_root_entry_idx
+    jc .fn56_nf
+    ; DX = dir_idx
+    push dx
+    mov si, new_raw_buf
+    call strip_path_prefix
+    mov di, ext_empty
+    call parse_sfn_name
+    pop dx
+    mov ax, ROOT_SEG
+    mov es, ax
+    mov cl, 5
+    shl dx, cl
+    mov di, dx
+    mov si, sfn_buf
+    mov cx, 11
+    rep movsb
+    call sync_fat_and_root
+    xor ax, ax
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn56_nf:
+    mov word [last_err_ax], 0x0002
+    mov ax, 0x0002
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop bx
+    call iret_set_cf
+    iret
+
 .fn_42:
     ; LSEEK: AL=origin(0=SET,1=CUR,2=END), BX=handle(5..8), CX:DX=offset
     push bx
@@ -580,7 +963,7 @@ int21_handler:
     ja .fn42_bad
     sub bx, 5
     push ax                     ; save origin AL
-    mov al, 10
+    mov al, 12
     mul bl
     mov si, ftab
     add si, ax
@@ -733,7 +1116,7 @@ int21_handler:
     cmp bx, 8
     ja .fn68_bad
     sub bx, 5
-    mov al, 10
+    mov al, 12
     mul bl
     mov bx, ftab
     add bx, ax
@@ -1053,6 +1436,122 @@ int21_handler:
     call iret_set_cf
     iret
 
+.fn_3c:
+    ; CREAT: DS:DX=ASCIIZ name, CX=attr -> AX=handle(5..8), CF=0
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+
+    mov [cs:wr_attr], cl
+    mov si, dx
+    push cs
+    pop es
+    mov di, sfn_raw_buf
+    mov cx, 63
+.fn3c_cp:
+    lodsb
+    stosb
+    test al, al
+    jz .fn3c_cp_done
+    loop .fn3c_cp
+    mov byte [es:di], 0
+.fn3c_cp_done:
+    push cs
+    pop ds
+    mov si, sfn_raw_buf
+    call strip_path_prefix
+    mov di, ext_empty
+    call parse_sfn_name
+    call load_fat_and_root
+    jc .fn3c_fail
+
+    ; Check if file already exists; if so, free chain & reuse slot
+    call find_root_entry_idx
+    jc .fn3c_new
+    ; DX=dir_idx, AX=first_cluster
+    push dx
+    call free_fat12_chain
+    pop dx
+    jmp .fn3c_init_ent
+
+.fn3c_new:
+    call find_free_root_slot
+    jc .fn3c_fail
+    ; DX = dir_idx
+
+.fn3c_init_ent:
+    push dx
+    mov ax, ROOT_SEG
+    mov es, ax
+    mov ax, dx
+    mov cl, 5
+    shl ax, cl
+    mov di, ax
+    ; Zero 32-byte entry and write SFN + attr
+    xor ax, ax
+    mov cx, 16
+    push di
+    rep stosw
+    pop di
+    mov si, sfn_buf
+    mov cx, 11
+    rep movsb
+    mov al, [wr_attr]
+    mov [es:di], al             ; +11 attr
+    pop dx                      ; DX = dir_idx
+
+    ; Allocate handle slot (ftab: 12 bytes/slot)
+    mov bx, ftab
+    mov cx, 4
+    xor si, si
+.fn3c_slot:
+    cmp byte [bx], 0
+    je .fn3c_got_slot
+    add bx, 12
+    inc si
+    loop .fn3c_slot
+    mov word [last_err_ax], 0x0004
+    mov ax, 0x0004
+    jmp .fn3c_err_out
+
+.fn3c_got_slot:
+    mov byte [bx], 1            ; used
+    mov word [bx + 2], 0        ; first_cluster = 0
+    mov word [bx + 4], 0        ; curr_cluster = 0
+    mov word [bx + 6], 0        ; size_lo = 0
+    mov word [bx + 8], 0        ; pos_lo = 0
+    mov [bx + 10], dx           ; dir_idx
+    call sync_fat_and_root
+    mov ax, si
+    add ax, 5
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+
+.fn3c_fail:
+    mov word [last_err_ax], 0x0005
+    mov ax, 0x0005
+.fn3c_err_out:
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
+    iret
+
 .fn_3d:
     ; OPEN (read-only Phase 3.7): DS:DX = ASCIIZ name -> AX=handle(5..8), CF=0
     push bx
@@ -1089,14 +1588,14 @@ int21_handler:
     jc .fn3d_notfound
     ; AX = first_cluster, DX = size_lo
 
-    ; Allocate a free file slot (0..3 -> handle 5..8)
+    ; Allocate a free file slot (0..3 -> handle 5..8, 12 bytes/slot)
     mov bx, ftab
     mov cx, 4
     xor si, si
 .fn3d_slot:
     cmp byte [bx], 0
     je .fn3d_got_slot
-    add bx, 10
+    add bx, 12
     inc si
     loop .fn3d_slot
     mov ax, 0x0004              ; too many open files
@@ -1115,6 +1614,7 @@ int21_handler:
     mov [bx + 4], ax            ; curr_cluster
     mov [bx + 6], dx            ; size_lo
     mov word [bx + 8], 0        ; pos_lo
+    mov word [bx + 10], 0xFFFF  ; dir_idx (read-only open)
     mov ax, si
     add ax, 5                   ; handle 5..8
     pop es
@@ -1149,7 +1649,7 @@ int21_handler:
     cmp bx, 8
     ja .fn3e_bad
     sub bx, 5
-    mov al, 10
+    mov al, 12
     mul bl
     mov bx, ftab
     add bx, ax
@@ -1190,7 +1690,7 @@ int21_handler:
     cmp bx, 8
     ja .fn3f_bad
     sub bx, 5
-    mov al, 10
+    mov al, 12
     mul bl
     mov si, ftab
     add si, ax
@@ -2266,6 +2766,7 @@ find_root_entry:
 ; next_fat12_cluster: AX = cluster -> AX = next cluster
 next_fat12_cluster:
     push bx
+    push cx
     push dx
     push es
     mov bx, ax
@@ -2285,6 +2786,7 @@ next_fat12_cluster:
     mov ax, dx
     pop es
     pop dx
+    pop cx
     pop bx
     ret
 
@@ -2530,6 +3032,234 @@ try_exec_exe:
 
 .not_found:
     stc
+    ret
+
+; fd_write_sectors: AX=LBA, CX=count, DX=src_seg (2HD: spt=8, heads=2, N=3, 1024B)
+fd_write_sectors:
+    push bx
+    push dx
+    push si
+    push di
+    push bp
+    push es
+
+    mov di, ax
+    mov si, cx
+    mov es, dx
+.loop:
+    test si, si
+    jz .ok
+    mov ax, di
+    xor dx, dx
+    mov bx, 8
+    div bx
+    mov bl, dl
+    inc bl
+    xor dx, dx
+    mov bp, 2
+    div bp
+    mov cl, al
+    mov dh, dl
+    mov dl, bl
+    mov ch, 3
+    mov bx, 1024
+    mov al, [boot_dev]
+    mov ah, 0x55                ; PC-98 INT 1Bh: MFM + Seek + WRITE
+    xor bp, bp
+    int 0x1B
+    jc .err
+
+    inc di
+    mov bx, es
+    add bx, 0x40
+    mov es, bx
+    dec si
+    jmp .loop
+.ok:
+    clc
+.err:
+    pop es
+    pop bp
+    pop di
+    pop si
+    pop dx
+    pop bx
+    ret
+
+sync_fat_and_root:
+    mov ax, 1                   ; FAT1: LBA 1..2
+    mov cx, 2
+    mov dx, FAT_SEG
+    call fd_write_sectors
+    jc .err
+    mov ax, 3                   ; FAT2: LBA 3..4
+    mov cx, 2
+    mov dx, FAT_SEG
+    call fd_write_sectors
+    jc .err
+    mov ax, 5                   ; Root dir: LBA 5..10
+    mov cx, 6
+    mov dx, ROOT_SEG
+    call fd_write_sectors
+.err:
+    ret
+
+; set_fat12_cluster: AX=cluster, DX=12-bit value
+set_fat12_cluster:
+    push bx
+    push cx
+    push dx
+    push es
+    mov bx, FAT_SEG
+    mov es, bx
+    mov bx, ax
+    shr bx, 1
+    add bx, ax
+    test ax, 1
+    jz .even
+    mov cl, 4
+    shl dx, cl
+    and word [es:bx], 0x000F
+    or [es:bx], dx
+    jmp .done
+.even:
+    and dx, 0x0FFF
+    and word [es:bx], 0xF000
+    or [es:bx], dx
+.done:
+    pop es
+    pop dx
+    pop cx
+    pop bx
+    ret
+
+; alloc_free_cluster: scans FAT1 for free cluster -> CF=0, AX=cluster (marked 0FFFh)
+alloc_free_cluster:
+    push cx
+    push dx
+    mov cx, 2
+.loop:
+    cmp cx, 1223
+    jae .full
+    mov ax, cx
+    call next_fat12_cluster
+    test ax, ax
+    jnz .next
+    mov ax, cx
+    mov dx, 0x0FFF
+    call set_fat12_cluster
+    mov ax, cx
+    clc
+    pop dx
+    pop cx
+    ret
+.next:
+    inc cx
+    jmp .loop
+.full:
+    stc
+    pop dx
+    pop cx
+    ret
+
+; free_fat12_chain: AX=first cluster
+free_fat12_chain:
+    push ax
+    push dx
+.loop:
+    cmp ax, 2
+    jb .done
+    cmp ax, 0x0FF8
+    jae .done
+    push ax
+    call next_fat12_cluster
+    mov dx, ax                  ; save next
+    pop ax
+    push dx
+    xor dx, dx
+    call set_fat12_cluster
+    pop ax
+    jmp .loop
+.done:
+    pop dx
+    pop ax
+    ret
+
+; find_root_entry_idx: matches sfn_buf in ROOT_SEG; returns CF=0, AX=first_cluster, DX=dir_idx
+find_root_entry_idx:
+    push bx
+    push cx
+    push si
+    push di
+    push es
+    mov ax, ROOT_SEG
+    mov es, ax
+    xor bx, bx
+    xor dx, dx
+.loop:
+    cmp dx, 192
+    jae .nf
+    mov al, [es:bx]
+    test al, al
+    jz .nf
+    cmp al, 0xE5
+    je .next
+    test byte [es:bx + 11], 0x18
+    jnz .next
+    push dx
+    mov di, bx
+    mov si, sfn_buf
+    mov cx, 11
+    repe cmpsb
+    pop dx
+    je .found
+.next:
+    add bx, 32
+    inc dx
+    jmp .loop
+.nf:
+    stc
+    jmp .ret
+.found:
+    mov ax, [es:bx + 26]
+    clc
+.ret:
+    pop es
+    pop di
+    pop si
+    pop cx
+    pop bx
+    ret
+
+; find_free_root_slot: returns CF=0, DX=slot index (0..191)
+find_free_root_slot:
+    push ax
+    push bx
+    push es
+    mov ax, ROOT_SEG
+    mov es, ax
+    xor bx, bx
+    xor dx, dx
+.loop:
+    cmp dx, 192
+    jae .full
+    mov al, [es:bx]
+    test al, al
+    jz .ok
+    cmp al, 0xE5
+    je .ok
+    add bx, 32
+    inc dx
+    jmp .loop
+.ok:
+    clc
+    jmp .ret
+.full:
+    stc
+.ret:
+    pop es
+    pop bx
+    pop ax
     ret
 
 ; fd_read_sectors: AX=LBA, CX=count, DX=dest_seg (2HD: spt=8, heads=2, N=3, 1024B)
@@ -3293,9 +4023,11 @@ try_tab_complete:
     ret
 
 sfn_raw_buf: times 64 db 0
+new_raw_buf: times 64 db 0
+wr_attr:     db 0
 tab_pfx:     times 12 db 0
 read_total:  dw 0
-ftab:        times 40 db 0    ; 4 slots * 10 bytes
+ftab:        times 48 db 0    ; 4 slots * 12 bytes
 
 cmd_buf:     times CMD_MAX db 0
 tok_buf:     times 16 db 0

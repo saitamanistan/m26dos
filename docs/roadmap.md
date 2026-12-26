@@ -81,22 +81,30 @@ flowchart LR
 - `CONFIG.SYS` / `AUTOEXEC.BAT` 拡張、バッチ制御構文
 - `HIMEM` / `EMM386` / TSR 互換性、さらなる MS-DOS API 互換
 
-## 3. 直近 TODO
+## 3. TODO（PC-9800 MS-DOS 3.3C マニュアル Vol. 1 照合済み）
 
-### すぐ着手すること
-- [ ] 初回 Git コミット（初期化ファイル・方針・`SPEC-0001`・`docs/`）
-- [ ] ツールチェーン・検証環境の確認（Open Watcom V2、Python、WSL/C コンパイラ、`pc98-cli` の有無）
-- [ ] ブートメディア優先順の決定（FDD 2HD 1.25MB 優先か、HDD `.hdi` も同時対応か）
-- [ ] `pc98-clean-bios\spec\` の主要ファイル（`memory-map.md`, `io-map.md`, `bios/INDEX.md`）を確認し、`SPEC-0002`（Draft）を作成する
-- [ ] `SPEC-0004`（CP932 / DBCS 文字処理）を作成し、ホスト側 Red テストを先に書く
-- [ ] `SPEC-0005`（FAT12/16 + VFAT/LFN）を作成し、ホスト側 Red テストを先に書く
+### 完了済み
+- [x] 初回 Git コミット・private リポジトリ作成・クリーンルーム/テスト方針整備
+- [x] `SPEC-0002`: 2HD FD IPL（<=512B）＋最小カーネル起動（`pc98-clean-bios` Unicorn + 実画面確認済み）
+- [x] `SPEC-0004` / `SPEC-0005`: クリーンルーム C `CP932` & `VFAT/LFN` 単体テスト（`-Wall -Wextra -Werror` Green）
+- [x] `specs/memory-map.md`: A20 開放・`EXPMMSZ` 確認付き **HMA（634 KB 空き）/ TOP（618 KB 空き）再配置**＋起動時空きメモリ表示
+- [x] `SPEC-0003` / `SPEC-0011` / `SPEC-0012` / `SPEC-0013` / `SPEC-0014`:
+  - `INT 20h` / `21h` / `29h` / `2Fh`（**XMS 3.00**）
+  - 読込/制御系（`00h`〜`0Eh`, `19h`, `1Ah`, `25h`, `2Ah`, `2Ch`, `2Eh`, `2Fh`, `30h`, `33h`, `35h`, `36h`, `3700h`, `38h`, `3Dh`〜`3Fh`, `42h`, `4300h`, `4400h`, `47h`, `48h`〜`4Ah`, `4Ch`〜`4Fh`, `50h`, `51h`, `54h`, `5700h`, `58h`, `59h`, `60h`, `62h`, `6300h`, `6601h`, `68h`）
+  - 書込系（`3Ch` CREAT, `40h` WRITE（`CON`+FAT12）, `41h` UNLINK, `56h` RENAME ＋ `INT 1Bh AH=55h` セクタ書込）
+  - MZ `.EXE` リロケーションローダ（**`MC98.EXE` 2 画面 UI 起動確認済み**）
+  - `CONFIG.SYS`（`XMS=OFF/ON`, `EMS=OFF/ON`, `FILES=`, `BUFFERS=`）＆ `AUTOEXEC.BAT`
+  - `A:\>` 対話シェル（LFN `DIR`, `TYPE`, `VER`, `ECHO`, `CLS`, `HELP`, `↑/↓` ヒストリ, `Tab` 補完）
+- [x] `SPEC-0006`: Shift_JIS → PC-98 JIS X 0208 2 セル漢字 TVRAM 出力（`表` 検証済み）
 
-### 中期 TODO（Phase 3〜5）
-- [ ] `SPEC-0003`（カーネル・MCB/PSP・`INT 21h`・`EXEC`/`EXIT`）作成
-- [ ] `SPEC-0006`（基本デバイス `CON`/`NUL`・PC-98 コンソール入出力）作成
-- [ ] `SPEC-0007`（最小 `COMMAND.COM`）作成
-- [ ] `pc98-disk` を使った自動ビルド＆ブートスモークテストを `tools/` に追加
-- [ ] VZ エディタ検証用レシピ（外部配置の VZ を組み込むローカル用テンプレート）を整備
+### 残 TODO（MS-DOS 3.3C `1.11` 基準）
+- [ ] **ディレクトリ階層**: `39h` (`MKDIR`), `3Ah` (`RMDIR`), `3Bh` (`CHDIR`) ＋サブディレクトリ内ファイル操作
+- [ ] **ハンドル・プロセス拡張**: `45h`/`46h` (`DUP`/`DUP2`), `4B00h`/`4B03h` (`INT 21h EXEC` / Overlay), `31h` (`KEEP`/TSR — VZ 常駐), `5Ah`/`5Bh`（一時/排他新規作成）
+- [ ] **ディスク・システム情報拡張**: `1Bh`/`1Ch`（ドライブ割当情報）, `2Bh`/`2Dh`（日時設定）, `2Ah`/`2Ch` の PC-98 `INT 1Ah` RTC 接続, `4401h`〜`440Fh`（IOCTL 拡張）, `38h`（日本国別テーブル詳細）
+- [ ] **割り込みベクタ**: `INT 22h`（終了アドレス）, `23h`（`Ctrl+C`）, `24h`（致命的エラー）, `27h`（TSR）, `28h`（アイドル）
+- [ ] **M1 必須 LFN API (`SPEC-0015`)**: `INT 21h AX=71xxh`（`7139h`, `713Ah`, `713Bh`, `7141h`, `7143h`, `7147h`, `714Eh`, `714Fh`, `7156h`, `7160h`, `716Ch`, `71A0h`, `71A1h`）
+- [ ] **実アプリ仕上げ**: `VZ.COM`（編集・保存・復帰）と `MC98.EXE`（閲覧・コピー・削除・F8 VZ 連携）の通し確認
+- [ ] **後続（3.3C → 6.2）**: FCB 操作群（`0Fh`〜`29h`）、**EMS ドライバ（`INT 67h`）**、`.hdi` HDD ブート、独立 `COMMAND.COM`、`FORMAT`/`SYS`/`CHKDSK`/`MEM`
 
 ## 4. リスク・切り分けメモ
 
