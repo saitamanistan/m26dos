@@ -1041,9 +1041,19 @@ int21_handler:
     iret
 
 .fn_0e:
-    ; Select default drive (returns AL = logical drives)
+    ; Select default drive (0=A:, 1=B:) -> returns AL = logical drives (2)
+    cmp dl, 2
+    jae .fn_0e_done
     mov [cs:cur_drive], dl
-    mov al, 1
+    mov word [cs:tmp_cache_cl], 0
+    push ax
+    mov al, 'A'
+    add al, dl
+    mov [cs:msg_prompt], al
+    mov [cs:msg_dir_hdr + 13], al
+    pop ax
+.fn_0e_done:
+    mov al, 2
     iret
 
 .fn_2a:
@@ -3520,6 +3530,21 @@ exec_command:
     dec si
     mov [arg_ptr], si
 
+    ; Drive switch command: "A:" / "B:" (case-insensitive, already uppercased)
+    cmp cx, 2
+    jne .not_drv_sw
+    cmp byte [tok_buf + 1], ':'
+    jne .not_drv_sw
+    mov al, [tok_buf]
+    sub al, 'A'
+    cmp al, 2
+    jae .not_drv_sw
+    mov dl, al
+    mov ah, 0x0E
+    int 0x21
+    ret
+.not_drv_sw:
+
     mov di, cmd_ver
     call str_eq
     je do_ver
@@ -4254,7 +4279,7 @@ fd_write_sectors:
     mov dl, bl
     mov ch, 3
     mov bx, 1024
-    mov al, [boot_dev]
+    call get_int1b_dev
     mov ah, 0x55                ; PC-98 INT 1Bh: MFM + Seek + WRITE
     xor bp, bp
     int 0x1B
@@ -4275,6 +4300,16 @@ fd_write_sectors:
     pop si
     pop dx
     pop bx
+    ret
+
+; get_int1b_dev: returns PC-98 INT 1Bh DA/UA in AL for cur_drive (0=boot_dev/FD0, 1=0x91/FD1)
+get_int1b_dev:
+    cmp byte [cur_drive], 1
+    je .fd1
+    mov al, [boot_dev]
+    ret
+.fd1:
+    mov al, 0x91
     ret
 
 sync_fat_and_root:
@@ -4482,7 +4517,7 @@ fd_read_sectors:
     mov dl, bl                  ; sector
     mov ch, 3                   ; 1024B/sector
     mov bx, 1024
-    mov al, [boot_dev]
+    call get_int1b_dev
     mov ah, 0x56
     xor bp, bp
     int 0x1B

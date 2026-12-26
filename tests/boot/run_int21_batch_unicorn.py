@@ -271,7 +271,7 @@ def main():
 
         checks = [
             ("magic", magic == 0xD00D, f"{magic:#06x}"),
-            ("drives(0Eh)", drives >= 1, str(drives)),
+            ("drives(0Eh)", drives == 2, str(drives)),
             ("verify(2Eh/54h)", verify == 1, str(verify)),
             ("year(2Ah)", 1980 <= year <= 2099, str(year)),
             ("time(2Ch)", (hhmm >> 8) < 24 and (hhmm & 0xFF) < 60, f"{hhmm:#06x}"),
