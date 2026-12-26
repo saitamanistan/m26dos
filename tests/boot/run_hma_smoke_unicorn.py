@@ -128,8 +128,8 @@ def main():
         banks,
         image_path,
         0,
-        "Kernel: TOP (9C00:0010) | Free conv: 618 KB",
-        0x9C00,
+        "Kernel: TOP (9B00:0010) | Free conv: 614 KB",
+        0x9B00,
     )
     return 0 if (ok_hma and ok_top) else 1
 

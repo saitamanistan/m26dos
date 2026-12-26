@@ -2753,6 +2753,8 @@ int21_handler:
     push cs
     pop ds
     mov si, sfn_raw_buf
+    call apply_path_drive
+    jc .fn4e_none_norestore
     call strip_path_prefix
     call parse_wild_pat
     mov word [ff_idx], 0
@@ -2760,6 +2762,7 @@ int21_handler:
     jc .fn4e_none
     call find_next_match
     jc .fn4e_none
+    call restore_path_drive
     xor ax, ax
     pop es
     pop ds
@@ -2771,6 +2774,8 @@ int21_handler:
     call iret_clr_cf
     iret
 .fn4e_none:
+    call restore_path_drive
+.fn4e_none_norestore:
     mov ax, 0x0012              ; no more files
     pop es
     pop ds
@@ -3654,6 +3659,8 @@ int21_handler:
     push cs
     pop ds
     mov si, sfn_raw_buf
+    call apply_path_drive
+    jc .fn3d_notfound_nr
     call strip_path_prefix
     mov di, ext_empty
     call parse_sfn_name
@@ -3661,6 +3668,7 @@ int21_handler:
     jc .fn3d_notfound
     call find_root_entry
     jc .fn3d_notfound
+    call restore_path_drive
     ; AX = first_cluster, DX = size_lo
 
     ; Allocate a free file slot (0..3 -> handle 5..8, 12 bytes/slot)
@@ -3703,6 +3711,8 @@ int21_handler:
     call iret_clr_cf
     iret
 .fn3d_notfound:
+    call restore_path_drive
+.fn3d_notfound_nr:
     mov ax, 0x0002              ; file not found
     pop es
     pop ds
@@ -6441,7 +6451,13 @@ get_int1b_dev:
     mov al, [boot_dev]
     ret
 .fd1:
+    ; When booted from HDD (A:), FDD1 (unit 0 = 0x90) is mounted as B:
+    cmp byte [disk_is_hdd], 1
+    je .hdd_b_fd0
     mov al, 0x91
+    ret
+.hdd_b_fd0:
+    mov al, 0x90
     ret
 
 ; mark_root_dirty_idx: AX = root dir entry index (0..191)
@@ -7289,6 +7305,49 @@ prefix_eq:
     ret
 
 ; strip_path_prefix: DS:SI -> ASCIIZ path; returns SI past drive "X:" and last '\' or '/'
+; apply_path_drive: checks CS:sfn_raw_buf for "X:" prefix.
+; If present: saves cur_drive, sets cur_drive (0=A:, 1=B:), CF=1 if invalid drive (>=2).
+apply_path_drive:
+    push ax
+    mov byte [cs:path_drv_switched], 0
+    cmp byte [cs:sfn_raw_buf + 1], ':'
+    jne .ok
+    mov al, [cs:sfn_raw_buf]
+    cmp al, 'a'
+    jb .uc
+    cmp al, 'z'
+    ja .uc
+    sub al, 32
+.uc:
+    sub al, 'A'
+    cmp al, 2
+    jae .bad
+    push ax
+    mov al, [cs:cur_drive]
+    mov [cs:path_saved_drv], al
+    mov byte [cs:path_drv_switched], 1
+    pop ax
+    mov [cs:cur_drive], al
+.ok:
+    pop ax
+    clc
+    ret
+.bad:
+    pop ax
+    stc
+    ret
+
+restore_path_drive:
+    cmp byte [cs:path_drv_switched], 1
+    jne .done
+    push ax
+    mov al, [cs:path_saved_drv]
+    mov [cs:cur_drive], al
+    mov byte [cs:path_drv_switched], 0
+    pop ax
+.done:
+    ret
+
 strip_path_prefix:
     push ax
     push bx
@@ -7861,6 +7920,8 @@ hma_mode:    db 0
 kern_ss:     dw 0x9B00
 cur_drive:   db 0
 dir_saved_drv: db 0
+path_saved_drv: db 0
+path_drv_switched: db 0
 kbd_seq_pos: db 0
 kbd_seq_len: db 0
 kbd_seq_buf: times 16 db 0
@@ -7922,7 +7983,7 @@ exec_seg:    dw 0
 
 msg_banner:  db "m26dos 0.1.0 - clean-room PC-98 DOS", 0x0D, 0x0A, '$'
 msg_hma:     db "Kernel: HMA (FFFF:0010)", '$'
-msg_top:     db "Kernel: TOP (9C00:0010)", '$'
+msg_top:     db "Kernel: TOP (9B00:0010)", '$'
 msg_free_pre: db " | Free conv: ", '$'
 msg_free_suf: db " KB", 0x0D, 0x0A, '$'
 msg_prompt:  db "A:\>", '$'
@@ -8126,9 +8187,9 @@ relocator:
     jmp .do_copy
 
 .use_top:
-    mov bp, 0x9C00              ; dest_seg = TOP of conventional RAM
+    mov bp, 0x9B00              ; dest_seg = TOP of conventional RAM (20KB headroom: 9B000..9FFFF)
     mov bh, 0                   ; hma_mode = 0
-    mov dx, 0x9B00              ; kernel stack right below kernel
+    mov dx, 0x9A00              ; kernel stack 9A00:0FFE (grows down toward 9A400, above TMP_SEG)
 
 .do_copy:
     push bx                     ; save boot_dev + hma_mode
