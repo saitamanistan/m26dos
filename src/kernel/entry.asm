@@ -233,30 +233,54 @@ int21_handler:
     je .fn_07
     cmp ah, 0x09
     je .fn_09
+    cmp ah, 0x0A
+    je .fn_0a
     cmp ah, 0x0B
     je .fn_0b
+    cmp ah, 0x0C
+    je .fn_0c
+    cmp ah, 0x0D
+    je .fn_0d
+    cmp ah, 0x0E
+    je .fn_0e
     cmp ah, 0x19
     je .fn_19
     cmp ah, 0x1A
     je .fn_1a
     cmp ah, 0x25
     je .fn_25
+    cmp ah, 0x2A
+    je .fn_2a
+    cmp ah, 0x2C
+    je .fn_2c
+    cmp ah, 0x2E
+    je .fn_2e
     cmp ah, 0x2F
     je .fn_2f
     cmp ah, 0x30
     je .fn_30
+    cmp ah, 0x33
+    je .fn_33
     cmp ah, 0x35
     je .fn_35
+    cmp ah, 0x36
+    je .fn_36
     cmp ah, 0x37
     je .fn_37
+    cmp ah, 0x38
+    je .fn_38
     cmp ah, 0x3D
     je .fn_3d
     cmp ah, 0x3E
     je .fn_3e
     cmp ah, 0x3F
     je .fn_3f
+    cmp ah, 0x42
+    je .fn_42
     cmp ah, 0x43
     je .fn_43
+    cmp ah, 0x44
+    je .fn_44
     cmp ah, 0x47
     je .fn_47
     cmp ah, 0x48
@@ -273,10 +297,28 @@ int21_handler:
     je .fn_4e
     cmp ah, 0x4F
     je .fn_4f
+    cmp ah, 0x50
+    je .fn_50
+    cmp ah, 0x51
+    je .fn_62
+    cmp ah, 0x54
+    je .fn_54
+    cmp ah, 0x57
+    je .fn_57
+    cmp ah, 0x58
+    je .fn_58
+    cmp ah, 0x59
+    je .fn_59
+    cmp ah, 0x60
+    je .fn_60
+    cmp ah, 0x62
+    je .fn_62
     cmp ax, 0x6300
     je .fn_6300
     cmp ax, 0x6601
     je .fn_6601
+    cmp ah, 0x68
+    je .fn_68
 
     ; Unsupported function: CF=1, AX=0001h
     mov ax, 0x0001
@@ -329,6 +371,50 @@ int21_handler:
     pop ax
     iret
 
+.fn_0a:
+    ; Buffered keyboard input: DS:DX -> [max][actual][buf...]
+    push ax
+    push bx
+    push cx
+    push si
+    mov si, dx
+    mov cl, [si]                ; max bytes (including CR)
+    xor ch, ch
+    xor bx, bx                  ; actual bytes stored
+    test cl, cl
+    jz .fn0a_done
+.fn0a_loop:
+    call kbd_getc
+    cmp al, 0x0D
+    je .fn0a_cr
+    cmp al, 0x08
+    je .fn0a_bs
+    mov dl, cl
+    dec dl                      ; reserve 1 byte for CR
+    cmp bl, dl
+    jae .fn0a_loop
+    mov [si + bx + 2], al
+    inc bx
+    call kbd_echo_al
+    jmp .fn0a_loop
+.fn0a_bs:
+    test bx, bx
+    jz .fn0a_loop
+    dec bx
+    mov al, 0x08
+    call kbd_echo_al
+    jmp .fn0a_loop
+.fn0a_cr:
+    mov byte [si + bx + 2], 0x0D
+    mov [si + 1], bl
+    call kbd_echo_al
+.fn0a_done:
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    iret
+
 .fn_0b:
     call kbd_poll
     jz .fn_0b_empty
@@ -336,6 +422,333 @@ int21_handler:
     iret
 .fn_0b_empty:
     xor al, al
+    iret
+
+.fn_0c:
+    ; Flush keyboard buffer then invoke AL (01h/06h/07h/08h/0Ah)
+    push ax
+.fn0c_flush:
+    call kbd_poll
+    jz .fn0c_empty
+    call kbd_getc
+    jmp .fn0c_flush
+.fn0c_empty:
+    pop ax
+    cmp al, 0x01
+    je .fn_01
+    cmp al, 0x06
+    je .fn_06
+    cmp al, 0x07
+    je .fn_07
+    cmp al, 0x08
+    je .fn_07
+    cmp al, 0x0A
+    je .fn_0a
+    xor al, al
+    iret
+
+.fn_0d:
+    call iret_clr_cf
+    iret
+
+.fn_0e:
+    ; Select default drive (returns AL = logical drives)
+    mov [cs:cur_drive], dl
+    mov al, 1
+    iret
+
+.fn_2a:
+    ; Get Date (deterministic placeholder until INT 1Ah RTC wiring)
+    mov cx, 2026
+    mov dh, 12
+    mov dl, 26
+    mov al, 6                   ; Saturday
+    iret
+
+.fn_2c:
+    ; Get Time (deterministic placeholder until INT 1Ah RTC wiring)
+    mov ch, 12
+    mov cl, 0
+    mov dh, 0
+    mov dl, 0
+    iret
+
+.fn_2e:
+    mov [cs:verify_flag], al
+    iret
+
+.fn_33:
+    cmp al, 0x00
+    je .fn33_get
+    cmp al, 0x01
+    je .fn33_set
+    cmp al, 0x06
+    je .fn33_ver
+    mov al, 0xFF
+    iret
+.fn33_get:
+    mov dl, [cs:break_flag]
+    iret
+.fn33_set:
+    mov [cs:break_flag], dl
+    iret
+.fn33_ver:
+    mov bl, 3
+    mov bh, 30
+    xor dx, dx
+    iret
+
+.fn_36:
+    ; Get Disk Free Space (2HD: spc=1, bps=1024, total_clusters=1221)
+    push ds
+    push es
+    push si
+    push cs
+    pop ds
+    call load_fat_and_root
+    jc .fn36_err
+    mov ax, FAT_SEG
+    mov es, ax
+    xor bx, bx                  ; free cluster count
+    mov cx, 2                   ; start cluster 2
+.fn36_loop:
+    cmp cx, 1223                ; 2 + 1221
+    jae .fn36_done
+    mov si, cx
+    shr si, 1
+    add si, cx
+    mov dx, [es:si]
+    test cx, 1
+    jz .fn36_even
+    push cx
+    mov cl, 4
+    shr dx, cl
+    pop cx
+    jmp .fn36_chk
+.fn36_even:
+    and dx, 0x0FFF
+.fn36_chk:
+    test dx, dx
+    jnz .fn36_used
+    inc bx
+.fn36_used:
+    inc cx
+    jmp .fn36_loop
+.fn36_done:
+    mov ax, 1                   ; sectors per cluster
+    mov cx, 1024                ; bytes per sector
+    mov dx, 1221                ; total data clusters
+    pop si
+    pop es
+    pop ds
+    iret
+.fn36_err:
+    mov ax, 0xFFFF
+    pop si
+    pop es
+    pop ds
+    iret
+
+.fn_38:
+    ; Get Country Info (Japan = 81)
+    push di
+    push es
+    push ds
+    pop es
+    mov di, dx
+    push cx
+    mov cx, 17
+    xor ax, ax
+    rep stosw
+    pop cx
+    mov bx, 81
+    pop es
+    pop di
+    call iret_clr_cf
+    iret
+
+.fn_42:
+    ; LSEEK: AL=origin(0=SET,1=CUR,2=END), BX=handle(5..8), CX:DX=offset
+    push bx
+    push si
+    push ds
+    push cs
+    pop ds
+    cmp bx, 5
+    jb .fn42_bad
+    cmp bx, 8
+    ja .fn42_bad
+    sub bx, 5
+    push ax                     ; save origin AL
+    mov al, 10
+    mul bl
+    mov si, ftab
+    add si, ax
+    pop ax                      ; restore origin AL
+    cmp byte [si], 0
+    je .fn42_bad
+
+    cmp al, 0
+    je .fn42_set
+    cmp al, 1
+    je .fn42_cur
+    cmp al, 2
+    je .fn42_end
+    jmp .fn42_bad
+.fn42_set:
+    mov ax, dx
+    jmp .fn42_apply
+.fn42_cur:
+    mov ax, [si + 8]
+    add ax, dx
+    jmp .fn42_apply
+.fn42_end:
+    mov ax, [si + 6]
+    add ax, dx
+.fn42_apply:
+    mov [si + 8], ax            ; new pos_lo
+    ; Recompute curr_cluster by stepping (pos_lo / 1024) clusters from first_cluster
+    push ax
+    push cx
+    mov cx, ax
+    mov al, 10
+    push ax
+    mov cl, 10
+    mov ax, [si + 8]
+    shr ax, cl
+    mov cx, ax                  ; cluster steps
+    pop ax
+    mov ax, [si + 2]            ; first_cluster
+    test cx, cx
+    jz .fn42_cl_done
+    call load_fat_and_root
+.fn42_step:
+    call next_fat12_cluster
+    loop .fn42_step
+.fn42_cl_done:
+    mov [si + 4], ax
+    pop cx
+    pop ax
+    xor dx, dx                  ; DX:AX = new position
+    pop ds
+    pop si
+    pop bx
+    call iret_clr_cf
+    iret
+.fn42_bad:
+    mov word [last_err_ax], 0x0006
+    mov ax, 0x0006
+    pop ds
+    pop si
+    pop bx
+    call iret_set_cf
+    iret
+
+.fn_44:
+    ; IOCTL (AL=00h Get Device Information)
+    cmp al, 0x00
+    jne .fn44_ok
+    cmp bx, 4
+    ja .fn44_disk
+    mov dx, 0x0083              ; character device (CON stdin/stdout)
+    call iret_clr_cf
+    iret
+.fn44_disk:
+    xor dx, dx                  ; disk file
+.fn44_ok:
+    call iret_clr_cf
+    iret
+
+.fn_50:
+    mov [cs:cur_psp], bx
+    iret
+
+.fn_54:
+    mov al, [cs:verify_flag]
+    iret
+
+.fn_57:
+    ; Get/Set file date/time (AL=00h Get)
+    xor cx, cx
+    xor dx, dx
+    call iret_clr_cf
+    iret
+
+.fn_58:
+    cmp al, 0x00
+    je .fn58_get
+    cmp al, 0x01
+    je .fn58_set
+    mov ax, 0x0001
+    call iret_set_cf
+    iret
+.fn58_get:
+    mov ax, [cs:alloc_strat]
+    call iret_clr_cf
+    iret
+.fn58_set:
+    mov [cs:alloc_strat], bx
+    call iret_clr_cf
+    iret
+
+.fn_59:
+    mov ax, [cs:last_err_ax]
+    mov bh, 1
+    mov bl, 1
+    mov ch, 1
+    iret
+
+.fn_60:
+    ; TRUENAME: copy "A:\<name>" to ES:DI
+    push ax
+    push si
+    push di
+    mov byte [es:di], 'A'
+    mov byte [es:di + 1], ':'
+    mov byte [es:di + 2], '\'
+    add di, 3
+.fn60_cp:
+    lodsb
+    stosb
+    test al, al
+    jnz .fn60_cp
+    pop di
+    pop si
+    pop ax
+    call iret_clr_cf
+    iret
+
+.fn_62:
+    mov bx, [cs:cur_psp]
+    iret
+
+.fn_68:
+    ; Commit file (FFLUSH): validate handle 5..8
+    push bx
+    push ds
+    push cs
+    pop ds
+    cmp bx, 5
+    jb .fn68_bad
+    cmp bx, 8
+    ja .fn68_bad
+    sub bx, 5
+    mov al, 10
+    mul bl
+    mov bx, ftab
+    add bx, ax
+    cmp byte [bx], 0
+    je .fn68_bad
+    pop ds
+    pop bx
+    call iret_clr_cf
+    iret
+.fn68_bad:
+    mov word [last_err_ax], 0x0006
+    mov ax, 0x0006
+    pop ds
+    pop bx
+    call iret_set_cf
     iret
 
 .fn_19:
@@ -748,6 +1161,7 @@ int21_handler:
     call iret_clr_cf
     iret
 .fn3e_bad:
+    mov word [last_err_ax], 0x0006
     mov ax, 0x0006              ; invalid handle
     pop ds
     pop bx
@@ -2689,6 +3103,11 @@ find_next_match:
     ret
 
 boot_dev:    db 0
+verify_flag: db 0
+break_flag:  db 0
+cur_psp:     dw PSP_SEG
+alloc_strat: dw 0
+last_err_ax: dw 0
 dta_off:     dw 0x0080
 dta_seg:     dw PSP_SEG
 ff_idx:      dw 0
