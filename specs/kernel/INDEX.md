@@ -58,8 +58,8 @@
 | `0Eh` | カレントドライブ選択 | P0 | **Implemented** | |
 | `19h` | カレントドライブ取得 | P0 | **Implemented** | |
 | `1Ah` | DTA 設定 | P0 | **Implemented** | `spec-21-find-dta.md` |
-| `1Bh` | カレントドライブ割当情報 | P2 | Absent | |
-| `1Ch` | 指定ドライブ割当情報 | P2 | Absent | |
+| `1Bh` | カレントドライブ割当情報 | P2 | **Implemented** | `AL=1, CX=1024, DX=1221, DS:BX->0xFE` |
+| `1Ch` | 指定ドライブ割当情報 | P2 | **Implemented** | 同上 |
 | `1Fh` | カレントドライブ DPB 取得 | P2 | Absent | `UNVERIFIED`: 内部構造互換範囲 |
 | `2Fh` | DTA 取得 | P0 | **Implemented** | |
 | `32h` | 指定ドライブ DPB 取得 | P2 | Absent | |
@@ -72,9 +72,9 @@
 |---|---|---|---|---|
 | `25h` | 割り込みベクタ設定 | P0 | **Implemented** | |
 | `2Ah` | 日付取得 | P0 | **Stub** | 決定的固定値（PC-98 `INT 1Ah` RTC 連携は `UNVERIFIED`） |
-| `2Bh` | 日付設定 | P2 | Absent | |
+| `2Bh` | 日付設定 | P2 | **Implemented** | 範囲検証 (`AL=00h`/`FFh`) |
 | `2Ch` | 時刻取得 | P0 | **Stub** | 同上 |
-| `2Dh` | 時刻設定 | P2 | Absent | |
+| `2Dh` | 時刻設定 | P2 | **Implemented** | 範囲検証 (`AL=00h`/`FFh`) |
 | `2Eh` | ベリファイフラグ設定 | P2 | **Implemented** | |
 | `30h` | DOS バージョン取得 | P0 | **Implemented** | `3.30`（PC-98 OEM `BH` 値は `UNVERIFIED`） |
 | `33h` | `Ctrl+Break` / True Ver (`00h/01h/06h`) | P1 | **Implemented** | |
@@ -90,9 +90,9 @@
 
 | AH/AX | 機能 | 優先度 | ステータス | 備考 |
 |---|---|---|---|---|
-| `39h` | ディレクトリ作成 (`MKDIR`) | P0 | **Absent** | 次バッチ（書込系） |
-| `3Ah` | ディレクトリ削除 (`RMDIR`) | P0 | **Absent** | 次バッチ（書込系） |
-| `3Bh` | カレントディレクトリ変更 (`CHDIR`) | P0 | **Absent** | 次バッチ（書込系） |
+| `39h` | ディレクトリ作成 (`MKDIR`) | P0 | **Implemented** | `.`/`..` 初期化・`attr=10h`・同期 |
+| `3Ah` | ディレクトリ削除 (`RMDIR`) | P0 | **Implemented** | `attr=10h` 確認・クラスタ解放・同期 |
+| `3Bh` | カレントディレクトリ変更 (`CHDIR`) | P0 | **Implemented** | ルート/既存ディレクトリ検証 |
 | `3Ch` | ファイル作成 (`CREAT`) | P0 | **Implemented** | 既存切詰・新規確保・FAT1/2/ROOT 同期 |
 | `3Dh` | ファイルオープン (`OPEN`) | P0 | **Implemented** | 読込専用・パスプレフィックス除去対応 |
 | `3Eh` | ファイルクローズ (`CLOSE`) | P0 | **Implemented** | |
@@ -102,14 +102,15 @@
 | `42h` | ファイルポインタ移動 (`LSEEK`) | P0 | **Implemented** | `SET`/`CUR`/`END` |
 | `43h` | ファイル属性取得/設定 (`CHMOD`) | P0 | **Stub** | `4300h` 取得のみ実装 |
 | `44h` | デバイス `IOCTL` | P1 | **Stub** | `4400h` CON/Disk 判定 |
-| `45h` | ハンドル複製 (`DUP`) | P1 | Absent | |
-| `46h` | ハンドル強制複製 (`DUP2`) | P1 | Absent | |
+| `45h` | ハンドル複製 (`DUP`) | P1 | **Implemented** | 最小検証 (`0..8`) |
+| `46h` | ハンドル強制複製 (`DUP2`) | P1 | **Implemented** | 最小検証 (`0..8`) |
 | `47h` | カレントディレクトリ取得 | P0 | **Implemented** | ルート `""` |
 | `4Eh` | ファイル検索開始 (`FindFirst`) | P0 | **Implemented** | ワイルドカード・43B FindData |
 | `4Fh` | ファイル検索継続 (`FindNext`) | P0 | **Implemented** | |
 | `56h` | ファイル名変更 (`RENAME`) | P0 | **Implemented** | SFN 置換 + ROOT 同期 |
 | `57h` | ファイル日時取得/設定 | P1 | **Stub** | `5700h` 固定 `0` |
-| `5Ah` / `5Bh` | 一時/新規ファイル作成 | P2 | Absent | |
+| `5Ah` | 一時ファイル作成 | P2 | Absent | |
+| `5Bh` | 新規ファイル作成（排他） | P2 | **Implemented** | 既存時 `AX=0050h, CF=1` |
 | `5Ch` | レコードロック | P2 | Absent | |
 | `60h` | パス正規化 (`TRUENAME`) | P1 | **Stub** | `"A:\<NAME>"` |
 | `68h` | `FFLUSH` | P1 | **Implemented** | |

@@ -247,12 +247,20 @@ int21_handler:
     je .fn_19
     cmp ah, 0x1A
     je .fn_1a
+    cmp ah, 0x1B
+    je .fn_1b
+    cmp ah, 0x1C
+    je .fn_1b
     cmp ah, 0x25
     je .fn_25
     cmp ah, 0x2A
     je .fn_2a
+    cmp ah, 0x2B
+    je .fn_2b
     cmp ah, 0x2C
     je .fn_2c
+    cmp ah, 0x2D
+    je .fn_2d
     cmp ah, 0x2E
     je .fn_2e
     cmp ah, 0x2F
@@ -269,6 +277,12 @@ int21_handler:
     je .fn_37
     cmp ah, 0x38
     je .fn_38
+    cmp ah, 0x39
+    je .fn_39
+    cmp ah, 0x3A
+    je .fn_3a
+    cmp ah, 0x3B
+    je .fn_3b
     cmp ah, 0x3C
     je .fn_3c
     cmp ah, 0x3D
@@ -287,6 +301,10 @@ int21_handler:
     je .fn_43
     cmp ah, 0x44
     je .fn_44
+    cmp ah, 0x45
+    je .fn_45
+    cmp ah, 0x46
+    je .fn_46
     cmp ah, 0x47
     je .fn_47
     cmp ah, 0x48
@@ -317,6 +335,8 @@ int21_handler:
     je .fn_58
     cmp ah, 0x59
     je .fn_59
+    cmp ah, 0x5B
+    je .fn_5b
     cmp ah, 0x60
     je .fn_60
     cmp ah, 0x62
@@ -1608,6 +1628,401 @@ int21_handler:
     sub bx, ax
     pop ax
     mov ax, 0x0008
+    call iret_set_cf
+    iret
+
+.fn_1b:
+    ; Get Default/Specified Drive Allocation Info (2HD: spc=1, bps=1024, tot=1221, media=0xFE)
+    mov al, 1
+    mov cx, 1024
+    mov dx, 1221
+    push cs
+    pop ds
+    mov bx, media_id_byte
+    iret
+
+.fn_2b:
+    ; Set Date: CX=year, DH=month, DL=day -> AL=00h valid / FFh invalid
+    cmp cx, 1980
+    jb .fn2b_bad
+    cmp cx, 2099
+    ja .fn2b_bad
+    cmp dh, 1
+    jb .fn2b_bad
+    cmp dh, 12
+    ja .fn2b_bad
+    cmp dl, 1
+    jb .fn2b_bad
+    cmp dl, 31
+    ja .fn2b_bad
+    xor al, al
+    iret
+.fn2b_bad:
+    mov al, 0xFF
+    iret
+
+.fn_2d:
+    ; Set Time: CH=hour, CL=min, DH=sec, DL=hundredths
+    cmp ch, 24
+    jae .fn2d_bad
+    cmp cl, 60
+    jae .fn2d_bad
+    cmp dh, 60
+    jae .fn2d_bad
+    xor al, al
+    iret
+.fn2d_bad:
+    mov al, 0xFF
+    iret
+
+.fn_39:
+    ; MKDIR: DS:DX = ASCIIZ name
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+
+    mov si, dx
+    push cs
+    pop es
+    mov di, sfn_raw_buf
+    mov cx, 63
+.fn39_cp:
+    lodsb
+    stosb
+    test al, al
+    jz .fn39_cp_done
+    loop .fn39_cp
+    mov byte [es:di], 0
+.fn39_cp_done:
+    push cs
+    pop ds
+    mov si, sfn_raw_buf
+    call strip_path_prefix
+    mov di, ext_empty
+    call parse_sfn_name
+    call load_fat_and_root
+    jc .fn39_fail
+    call find_root_entry_attr
+    jnc .fn39_fail              ; already exists
+    call find_free_root_slot
+    jc .fn39_fail
+    push dx                     ; save dir slot
+    call alloc_free_cluster
+    pop dx
+    jc .fn39_fail
+    ; AX = new cluster, DX = dir slot
+    push ax
+    push dx
+    ; Zero new cluster in TMP_SEG and create "." and ".." entries
+    push ax
+    mov ax, TMP_SEG
+    mov es, ax
+    xor di, di
+    mov cx, 512
+    xor ax, ax
+    rep stosw
+    pop ax
+    mov word [es:0], 0x202E     ; ". "
+    mov cx, 9
+    mov di, 2
+    push ax
+    mov al, ' '
+    rep stosb
+    pop ax
+    mov byte [es:11], 0x10
+    mov [es:26], ax             ; "." first cluster = self
+
+    mov word [es:32], 0x2E2E    ; ".."
+    mov cx, 9
+    mov di, 34
+    mov al, ' '
+    rep stosb
+    mov byte [es:32 + 11], 0x10
+    mov word [es:32 + 26], 0    ; ".." parent = root (0)
+
+    sub ax, 2
+    add ax, 11
+    mov cx, 1
+    mov dx, TMP_SEG
+    call fd_write_sectors
+    pop dx
+    pop ax
+    jc .fn39_fail
+
+    ; Write directory entry (attr = 0x10) into ROOT_SEG
+    push es
+    push ax
+    mov ax, ROOT_SEG
+    mov es, ax
+    mov ax, dx
+    mov cl, 5
+    shl ax, cl
+    mov di, ax
+    push di
+    xor ax, ax
+    mov cx, 16
+    rep stosw
+    pop di
+    mov si, sfn_buf
+    mov cx, 11
+    rep movsb
+    mov byte [es:di], 0x10      ; directory attribute
+    pop ax
+    mov [es:di - 11 + 26], ax   ; first cluster
+    pop es
+    call sync_fat_and_root
+    xor ax, ax
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn39_fail:
+    mov word [last_err_ax], 0x0005
+    mov ax, 0x0005
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
+    iret
+
+.fn_3a:
+    ; RMDIR: DS:DX = ASCIIZ name
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+
+    mov si, dx
+    push cs
+    pop es
+    mov di, sfn_raw_buf
+    mov cx, 63
+.fn3a_cp:
+    lodsb
+    stosb
+    test al, al
+    jz .fn3a_cp_done
+    loop .fn3a_cp
+    mov byte [es:di], 0
+.fn3a_cp_done:
+    push cs
+    pop ds
+    mov si, sfn_raw_buf
+    call strip_path_prefix
+    mov di, ext_empty
+    call parse_sfn_name
+    call load_fat_and_root
+    jc .fn3a_nf
+    ; Locate directory entry (must have attr & 0x10)
+    mov ax, ROOT_SEG
+    mov es, ax
+    xor bx, bx
+    xor dx, dx
+.fn3a_find:
+    cmp dx, 192
+    jae .fn3a_nf
+    mov al, [es:bx]
+    test al, al
+    jz .fn3a_nf
+    cmp al, 0xE5
+    je .fn3a_nxt
+    cmp byte [es:bx + 11], 0x0F
+    je .fn3a_nxt
+    push dx
+    mov di, bx
+    mov si, sfn_buf
+    mov cx, 11
+    repe cmpsb
+    pop dx
+    je .fn3a_found
+.fn3a_nxt:
+    add bx, 32
+    inc dx
+    jmp .fn3a_find
+.fn3a_found:
+    test byte [es:bx + 11], 0x10
+    jz .fn3a_nf
+    mov ax, [es:bx + 26]        ; dir cluster
+    mov byte [es:bx], 0xE5      ; mark deleted
+    call free_fat12_chain
+    call sync_fat_and_root
+    xor ax, ax
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn3a_nf:
+    mov word [last_err_ax], 0x0003
+    mov ax, 0x0003
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
+    iret
+
+.fn_3b:
+    ; CHDIR: accept root or existing directory name
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+
+    mov si, dx
+    push cs
+    pop es
+    mov di, sfn_raw_buf
+    mov cx, 63
+.fn3b_cp:
+    lodsb
+    stosb
+    test al, al
+    jz .fn3b_cp_done
+    loop .fn3b_cp
+    mov byte [es:di], 0
+.fn3b_cp_done:
+    push cs
+    pop ds
+    mov si, sfn_raw_buf
+    call strip_path_prefix
+    cmp byte [si], 0
+    je .fn3b_ok
+    cmp byte [si], '.'
+    jne .fn3b_chk
+    cmp byte [si + 1], 0
+    je .fn3b_ok
+.fn3b_chk:
+    mov di, ext_empty
+    call parse_sfn_name
+    call load_fat_and_root
+    jc .fn3b_nf
+    call find_root_entry_attr
+    jc .fn3b_nf
+    test al, 0x10
+    jz .fn3b_nf
+.fn3b_ok:
+    xor ax, ax
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn3b_nf:
+    mov word [last_err_ax], 0x0003
+    mov ax, 0x0003
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
+    iret
+
+.fn_45:
+    ; DUP: BX = handle (0..8)
+    cmp bx, 8
+    ja .fn45_bad
+    mov ax, bx
+    call iret_clr_cf
+    iret
+.fn45_bad:
+    mov word [cs:last_err_ax], 0x0006
+    mov ax, 0x0006
+    call iret_set_cf
+    iret
+
+.fn_46:
+    ; DUP2: BX = handle, CX = target (0..8)
+    cmp bx, 8
+    ja .fn45_bad
+    cmp cx, 8
+    ja .fn45_bad
+    call iret_clr_cf
+    iret
+
+.fn_5b:
+    ; Create New File (fail with 0x0050 if already exists)
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    mov si, dx
+    push cs
+    pop es
+    mov di, sfn_raw_buf
+    mov cx, 63
+.fn5b_cp:
+    lodsb
+    stosb
+    test al, al
+    jz .fn5b_cp_done
+    loop .fn5b_cp
+    mov byte [es:di], 0
+.fn5b_cp_done:
+    push cs
+    pop ds
+    mov si, sfn_raw_buf
+    call strip_path_prefix
+    mov di, ext_empty
+    call parse_sfn_name
+    call load_fat_and_root
+    jc .fn5b_exists
+    call find_root_entry_attr
+    jnc .fn5b_exists
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    jmp .fn_3c
+.fn5b_exists:
+    mov word [last_err_ax], 0x0050
+    mov ax, 0x0050
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
     call iret_set_cf
     iret
 
@@ -3724,6 +4139,21 @@ strip_path_prefix:
     lodsb
     test al, al
     jz .end
+    ; DBCS lead byte (CP932: 0x81..0x9F or 0xE0..0xFC): skip trail byte (0x5C safe!)
+    cmp al, 0x81
+    jb .not_dbcs
+    cmp al, 0x9F
+    jbe .skip_trail
+    cmp al, 0xE0
+    jb .not_dbcs
+    cmp al, 0xFC
+    ja .not_dbcs
+.skip_trail:
+    lodsb
+    test al, al
+    jz .end
+    jmp .l
+.not_dbcs:
     cmp al, '\'
     je .mark
     cmp al, '/'
@@ -4217,6 +4647,7 @@ lfn_find_next_match:
     ret
 
 boot_dev:    db 0
+media_id_byte: db 0xFE
 lfn_fsname:  db "FAT12", 0
 lfn_sh_open: db 0
 lfn_tmp_ok:  db 0
