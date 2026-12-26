@@ -75,6 +75,11 @@ def main() -> int:
     run_nasm(ROOT / "src" / "boot" / "ipl.asm", ipl_bin)
     run_nasm(ROOT / "src" / "kernel" / "entry.asm", kernel_bin)
     run_nasm(ROOT / "src" / "shell" / "command.asm", cmd_bin)
+    util_bins = []
+    for util in ("mem", "chkdsk", "sys", "format"):
+        ub = build_dir / f"{util.upper()}.COM"
+        run_nasm(ROOT / "src" / "utils" / f"{util}.asm", ub)
+        util_bins.append(ub)
 
     # Create formatted blank 2HD FAT12 image via pc98-disk
     subprocess.run(
@@ -120,6 +125,11 @@ def main() -> int:
         ],
         check=True,
     )
+    for ub in util_bins:
+        subprocess.run(
+            [sys.executable, args.pc98_disk, "put", str(out_img), str(ub), "/" + ub.name],
+            check=True,
+        )
 
     # Inject optional extra files (e.g. MC98.EXE, VZ.COM, VZ.DEF) into root
     for extra in args.add_file:

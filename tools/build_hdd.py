@@ -69,6 +69,11 @@ def main() -> int:
     run_nasm(ROOT / "src" / "boot" / "hd_ipl.asm", hd_ipl_bin)
     run_nasm(ROOT / "src" / "kernel" / "entry.asm", kernel_bin)
     run_nasm(ROOT / "src" / "shell" / "command.asm", cmd_bin)
+    util_bins = []
+    for util in ("mem", "chkdsk", "sys", "format"):
+        ub = build_dir / f"{util.upper()}.COM"
+        run_nasm(ROOT / "src" / "utils" / f"{util}.asm", ub)
+        util_bins.append(ub)
 
     subprocess.run(
         [
@@ -104,6 +109,11 @@ def main() -> int:
         [sys.executable, args.pc98_disk, "put", str(out_hdi), str(cmd_bin), "/COMMAND.COM"],
         check=True,
     )
+    for ub in util_bins:
+        subprocess.run(
+            [sys.executable, args.pc98_disk, "put", str(out_hdi), str(ub), "/" + ub.name],
+            check=True,
+        )
     for extra in args.add_file:
         extra_path = Path(extra)
         dest_name = "/" + extra_path.name.upper()
