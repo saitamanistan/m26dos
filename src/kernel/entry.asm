@@ -1553,6 +1553,9 @@ int21_handler:
     cmp byte [si], 0
     je .fn40_bad
 
+    mov al, [si + 1]            ; handle drive (0=A:, 1=B:)
+    call switch_to_hdl_drv
+
     mov word [read_total], 0
     test cx, cx
     jz .fn40_done
@@ -1706,6 +1709,11 @@ int21_handler:
     call mark_root_dirty_idx
 
 .fn40_done:
+    cmp byte [cs:hdl_drv_switched], 1
+    jne .fn40_no_flush
+    call flush_dirty_meta
+.fn40_no_flush:
+    call restore_hdl_drv
     mov ax, [read_total]
     pop es
     pop ds
@@ -1925,6 +1933,11 @@ int21_handler:
     cmp byte [si], 0
     je .fn42_bad
 
+    push ax
+    mov al, [si + 1]            ; handle drive (0=A:, 1=B:)
+    call switch_to_hdl_drv
+    pop ax
+
     cmp al, 0
     je .fn42_set
     cmp al, 1
@@ -1970,6 +1983,7 @@ int21_handler:
     mov [si + 4], ax
     pop cx
     pop ax
+    call restore_hdl_drv
     xor dx, dx                  ; DX:AX = new position
     pop ds
     pop si
@@ -2080,6 +2094,14 @@ int21_handler:
     add bx, ax
     cmp byte [bx], 0
     je .fn68_bad
+    mov al, [bx + 1]            ; handle drive (0=A:, 1=B:)
+    call switch_to_hdl_drv
+    call flush_dirty_meta
+    call restore_hdl_drv
+    pop ds
+    pop bx
+    call iret_clr_cf
+    iret
 .fn68_ok:
     call flush_dirty_meta
     pop ds
@@ -3767,6 +3789,8 @@ int21_handler:
 
 .fn3c_got_slot:
     mov byte [bx], 1            ; used
+    mov al, [cs:cur_drive]
+    mov [bx + 1], al            ; drive (0=A:, 1=B:)
     mov word [bx + 2], 0        ; first_cluster = 0
     mov word [bx + 4], 0        ; curr_cluster = 0
     mov word [bx + 6], 0        ; size_lo = 0
@@ -3847,11 +3871,13 @@ int21_handler:
     jc .fn3d_notfound
     call find_root_entry
     jc .fn3d_notfound
+    mov cl, [cs:cur_drive]      ; save opened drive before restoring cur_drive
     call restore_path_drive
     ; AX = first_cluster, DX = size_lo
 
     ; Allocate a free file slot (0..FTAB_SLOTS-1 -> handle 5..FTAB_MAX_HDL, 12 bytes/slot)
     mov bx, ftab
+    push cx
     mov cx, FTAB_SLOTS
     xor si, si
 .fn3d_slot:
@@ -3860,6 +3886,7 @@ int21_handler:
     add bx, 12
     inc si
     loop .fn3d_slot
+    pop cx
     mov ax, 0x0004              ; too many open files
     pop es
     pop ds
@@ -3871,7 +3898,9 @@ int21_handler:
     call iret_set_cf
     iret
 .fn3d_got_slot:
+    pop cx
     mov byte [bx], 1            ; used
+    mov [bx + 1], cl            ; drive (0=A:, 1=B:)
     mov [bx + 2], ax            ; first_cluster
     mov [bx + 4], ax            ; curr_cluster
     mov [bx + 6], dx            ; size_lo
@@ -3921,7 +3950,10 @@ int21_handler:
     cmp byte [bx], 0
     je .fn3e_bad
     mov byte [bx], 0
+    mov al, [bx + 1]            ; handle drive (0=A:, 1=B:)
+    call switch_to_hdl_drv
     call flush_dirty_meta
+    call restore_hdl_drv
     pop ds
     pop bx
     call iret_clr_cf
@@ -3962,6 +3994,9 @@ int21_handler:
     add si, ax
     cmp byte [si], 0
     je .fn3f_bad
+
+    mov al, [si + 1]            ; handle drive (0=A:, 1=B:)
+    call switch_to_hdl_drv
 
     ; Clamp CX to remaining bytes (size_lo - pos_lo)
     mov ax, [si + 6]
@@ -4047,6 +4082,7 @@ int21_handler:
     jmp .fn3f_loop
 
 .fn3f_done:
+    call restore_hdl_drv
     mov ax, [read_total]
     pop es
     pop ds
@@ -7025,11 +7061,19 @@ set_fat12_cluster:
 
 ; alloc_free_cluster: scans FAT1 for free cluster -> CF=0, AX=cluster (marked 0FFFh)
 alloc_free_cluster:
+    push bx
     push cx
     push dx
+    mov bx, [cs:disk_max_cl]
+    cmp byte [cs:cur_drive], 1
+    jne .max_ok
+    cmp bx, 1223
+    jbe .max_ok
+    mov bx, 1223
+.max_ok:
     mov cx, 2
 .loop:
-    cmp cx, [cs:disk_max_cl]
+    cmp cx, bx
     jae .full
     mov ax, cx
     call next_fat12_cluster
@@ -7046,6 +7090,7 @@ alloc_free_cluster:
     clc
     pop dx
     pop cx
+    pop bx
     ret
 .next:
     inc cx
@@ -7054,6 +7099,7 @@ alloc_free_cluster:
     stc
     pop dx
     pop cx
+    pop bx
     ret
 
 ; free_fat12_chain: AX=first cluster
@@ -7679,6 +7725,40 @@ restore_path_drive:
 .done:
     ret
 
+; switch_to_hdl_drv: AL = target drive (0=A:, 1=B:) for handle-based APIs
+switch_to_hdl_drv:
+    push ax
+    mov ah, [cs:cur_drive]
+    mov [cs:hdl_saved_drv], ah
+    mov byte [cs:hdl_drv_switched], 0
+    cmp al, ah
+    je .done
+    cmp byte [cs:fat_dirty_mask], 0
+    jne .flush
+    cmp word [cs:root_dirty_mask], 0
+    je .no_flush
+.flush:
+    call flush_dirty_meta
+.no_flush:
+    mov [cs:cur_drive], al
+    mov word [cs:tmp_cache_cl], 0
+    mov byte [cs:hdl_drv_switched], 1
+.done:
+    pop ax
+    ret
+
+restore_hdl_drv:
+    cmp byte [cs:hdl_drv_switched], 1
+    jne .done
+    push ax
+    mov al, [cs:hdl_saved_drv]
+    mov [cs:cur_drive], al
+    mov word [cs:tmp_cache_cl], 0
+    mov byte [cs:hdl_drv_switched], 0
+    pop ax
+.done:
+    ret
+
 strip_path_prefix:
     push ax
     push bx
@@ -8247,6 +8327,8 @@ bat_line_buf: times CMD_MAX db 0
 hma_mode:    db 0
 kern_ss:     dw 0x9B00
 cur_drive:   db 0
+hdl_saved_drv:    db 0
+hdl_drv_switched: db 0
 dir_saved_drv: db 0
 path_saved_drv: db 0
 path_drv_switched: db 0

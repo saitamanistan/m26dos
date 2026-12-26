@@ -13,6 +13,7 @@ Checks:
 
 import argparse
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -217,11 +218,13 @@ def assemble_com(tmp_dir: Path) -> bytes:
     src = tmp_dir / "tmpfile.asm"
     out = tmp_dir / "TMPFILE.COM"
     src.write_text(ASM_SRC, encoding="ascii")
-    res = subprocess.run(
-        ["nasm", "-f", "bin", str(src), "-o", str(out)],
-        capture_output=True,
-        text=True,
-    )
+    if shutil.which("nasm"):
+        cmd = ["nasm", "-f", "bin", str(src), "-o", str(out)]
+    elif shutil.which("wsl"):
+        cmd = ["wsl", "nasm", "-f", "bin", src.relative_to(ROOT).as_posix(), "-o", out.relative_to(ROOT).as_posix()]
+    else:
+        raise RuntimeError("nasm not found")
+    res = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f"nasm failed:\n{res.stderr}")
     return out.read_bytes()
@@ -276,7 +279,9 @@ def main() -> int:
     sys.path.insert(0, str(bios_dir / "unicorn-harness" / "bios"))
     import bios_harness  # noqa: E402
 
-    with tempfile.TemporaryDirectory() as tmp:
+    work_dir = ROOT / "build" / "tests"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=work_dir) as tmp:
         tmp_path = Path(tmp)
         com = assemble_com(tmp_path)
         fx = tmp_path / "m26dos-tmpfile.img"
