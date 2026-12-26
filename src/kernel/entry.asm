@@ -3395,7 +3395,8 @@ int21_handler:
     mov [bx + 4], ax            ; curr_cluster
     mov [bx + 6], dx            ; size_lo
     mov word [bx + 8], 0        ; pos_lo
-    mov word [bx + 10], 0xFFFF  ; dir_idx (read-only open)
+    mov ax, [cs:last_found_dir_idx]
+    mov [bx + 10], ax           ; dir_idx (allows AH=40h to update size/first_cluster on OPEN R/W)
     mov ax, si
     add ax, 5                   ; handle 5..8
     pop es
@@ -4851,6 +4852,10 @@ find_root_entry:
     stc
     jmp .ret
 .found:
+    mov ax, bx
+    mov cl, 5
+    shr ax, cl
+    mov [cs:last_found_dir_idx], ax
     mov ax, [es:bx + 26]
     mov dx, [es:bx + 28]
     clc
@@ -6893,8 +6898,9 @@ tab_pfx:     times 12 db 0
 read_total:  dw 0
 tmp_cache_cl: dw 0
 fat_root_cached_drv: db 0xFF
-fat_dirty_mask: db 0
-root_dirty_mask: dw 0
+fat_dirty_mask:     db 0
+root_dirty_mask:    dw 0
+last_found_dir_idx: dw 0xFFFF
 disk_is_hdd:    db 0
 disk_is_fat16:  db 0
 disk_spc:       db 1

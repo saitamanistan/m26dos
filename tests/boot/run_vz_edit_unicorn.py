@@ -73,6 +73,9 @@ def run_until(machine, bios_harness, done, limit: int, slice_budget: int = 500_0
 def send_scancode(machine, bios_harness, code: int) -> None:
     machine.kbd_rx += bytes([code])
     machine._intr_hook(machine.uc, 0x09, None)
+    if code < 0x70:
+        machine.kbd_rx += bytes([code | 0x80])
+        machine._intr_hook(machine.uc, 0x09, None)
     run_slice(machine, bios_harness, 120_000)
 
 
@@ -159,7 +162,46 @@ def main() -> int:
             10_000_000,
         )
         assert ok, f"VZ editor did not accept typed text:\n{text}"
-        print("PASS: VZ.COM 1.60 opened EDITME.TXT via PSP:[0x80] and inserted 'new-' (new-HELLO-FROM-VZ)!")
+
+        # 3) Save via VZ.DEF binding [ESC] S (PC-98 ESC = 0x00) -> filename prompt -> CR
+        send_scancode(m, bios_harness, 0x00)
+        send_text(m, bios_harness, "s")
+        text, _, ok = run_until(m, bios_harness, lambda t: "A:\\EDITME.TXT" in t, 5_000_000)
+        assert ok, f"VZ save prompt did not appear:\n{text}"
+        send_text(m, bios_harness, "\r")
+        text, _, ok = run_until(m, bios_harness, lambda t: "A:\\EDITME.TXT" not in t, 5_000_000)
+        assert ok, f"VZ save did not complete:\n{text}"
+
+        # 4) Quit via VZ.DEF binding [ESC] Q -> (Y/N) -> 'y' back to A:\>
+        send_scancode(m, bios_harness, 0x00)
+        send_text(m, bios_harness, "q")
+        text, _, ok = run_until(
+            m,
+            bios_harness,
+            lambda t: ("(Y/N)" in t) or (PROMPT in t and "EDITME.TXT" not in t.splitlines()[0]),
+            10_000_000,
+        )
+        if ok and "(Y/N)" in text:
+            send_text(m, bios_harness, "y")
+            text, _, ok = run_until(
+                m,
+                bios_harness,
+                lambda t: PROMPT in t and "EDITME.TXT" not in t.splitlines()[0],
+                15_000_000,
+            )
+        assert ok, f"VZ editor did not exit to A:\\> on [ESC] Q:\n{text}"
+
+        # 5) Verify saved file persists on disk via TYPE
+        send_text(m, bios_harness, "type editme.txt\r")
+        text, _, ok = run_until(
+            m,
+            bios_harness,
+            lambda t: "new-HELLO-FROM-VZ" in t and t.count(PROMPT) >= 3,
+            15_000_000,
+        )
+        assert ok, f"TYPE editme.txt did not show saved content:\n{text}"
+
+        print("PASS: VZ.COM 1.60 opened, edited ('new-'), saved ([ESC]S+CR), quit ([ESC]Q+Y), TYPE readback OK!")
     return 0
 
 
