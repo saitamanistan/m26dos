@@ -13,6 +13,9 @@ SCREEN_COLS equ 80
 SCREEN_ROWS equ 25
 ATTR_WHITE  equ 0x00E1
 ROOT_SEG    equ 0x1100
+FAT_SEG     equ 0x1000
+TMP_SEG     equ 0x1300
+PSP_SEG     equ 0x0060
 CMD_MAX     equ 76
 HIST_COUNT  equ 8
 HIST_STRIDE equ 80
@@ -752,9 +755,15 @@ exec_command:
     mov di, cmd_dir
     call str_eq
     je do_dir
+    mov di, cmd_type
+    call str_eq
+    je do_type
     mov di, cmd_help
     call str_eq
     je do_help
+
+    call try_exec_com
+    jnc .done
 
     mov dx, msg_bad_cmd
     mov ah, 0x09
@@ -811,17 +820,14 @@ do_help:
     ret
 
 do_dir:
-    ; Read FAT12 root directory (6 sectors, LBA 5..10) for 2HD (C/H/S = 77/2/8, 1024B).
-    mov ax, 5                   ; LBA 5
-    mov cx, 6                   ; 6 sectors
-    mov dx, ROOT_SEG
-    call fd_read_sectors
+    call load_fat_and_root
     jc .dir_err
 
     mov dx, msg_dir_hdr
     mov ah, 0x09
     int 0x21
 
+    mov byte [lfn_active], 0
     push es
     mov ax, ROOT_SEG
     mov es, ax
@@ -832,12 +838,14 @@ do_dir:
     test al, al
     jz .dir_done
     cmp al, 0xE5
-    je .next
+    je .reset_next
     mov al, [es:bx + 11]
-    test al, 0x08               ; skip volume label and LFN (0x0F)
-    jnz .next
+    cmp al, 0x0F                ; VFAT LFN entry
+    je .handle_lfn
+    test al, 0x08               ; volume label
+    jnz .reset_next
 
-    ; Print 11-byte 8.3 name
+    ; Save and print 11-byte 8.3 name
     push cx
     mov si, bx
     mov cx, 11
@@ -852,8 +860,34 @@ do_dir:
     mov ax, [es:bx + 28]        ; file size low 16 bits
     xor dx, dx
     call print_u32_dec
+
+    ; If we have a valid matching LFN sequence, append it!
+    cmp byte [lfn_active], 0
+    je .no_lfn
+    cmp byte [lfn_expect_seq], 0
+    jne .no_lfn
+    call calc_sfn_checksum_es_bx
+    cmp al, [lfn_csum]
+    jne .no_lfn
+    mov al, ' '
+    call con_putc
+    call con_putc
+    mov si, lfn_buf
+    call print_asciiz
+.no_lfn:
     call print_crlf
+    mov byte [lfn_active], 0
     pop cx
+    jmp .next
+
+.handle_lfn:
+    push cx
+    call parse_lfn_entry_es_bx
+    pop cx
+    jmp .next
+
+.reset_next:
+    mov byte [lfn_active], 0
 .next:
     add bx, 32
     loop .entry_loop
@@ -864,6 +898,411 @@ do_dir:
     mov dx, msg_disk_err
     mov ah, 0x09
     int 0x21
+    ret
+
+; parse_lfn_entry_es_bx: ES:BX -> 32-byte LFN dir entry (DS = kernel CS)
+parse_lfn_entry_es_bx:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+
+    mov al, [es:bx]             ; sequence byte
+    test al, 0x40               ; last logical entry (first on disk)?
+    jz .cont
+    and al, 0x3F
+    cmp al, 1
+    jb .invalid
+    cmp al, 20
+    ja .invalid
+    mov [lfn_csum], al          ; temp? no, store checksum right after
+    mov ah, [es:bx + 13]
+    mov [lfn_csum], ah
+    mov [lfn_expect_seq], al
+    mov byte [lfn_active], 1
+    ; Clear lfn_buf (261 bytes)
+    push es
+    push ds
+    pop es
+    mov di, lfn_buf
+    mov cx, 261
+    xor al, al
+    rep stosb
+    pop es
+    jmp .check_seq
+
+.cont:
+    cmp byte [lfn_active], 0
+    je .invalid
+    mov ah, [es:bx + 13]
+    cmp ah, [lfn_csum]
+    jne .invalid
+    cmp al, [lfn_expect_seq]
+    jne .invalid
+
+.check_seq:
+    ; base = (seq - 1) * 13
+    mov al, [lfn_expect_seq]
+    dec al
+    xor ah, ah
+    mov cl, 13
+    mul cl
+    mov di, lfn_buf
+    add di, ax
+
+    ; Copy 13 UTF-16LE chars using slot offset table
+    mov si, lfn_slot_offs
+    mov cx, 13
+.slot_loop:
+    lodsb
+    xor ah, ah
+    push bx
+    add bx, ax
+    mov dx, [es:bx]             ; UTF-16LE char
+    pop bx
+    cmp dx, 0x0000
+    je .slot_nul
+    cmp dx, 0xFFFF
+    je .slot_skip
+    cmp dx, 0x0080
+    jae .non_ascii
+    mov [di], dl
+    jmp .slot_skip
+.non_ascii:
+    mov byte [di], '?'
+    jmp .slot_skip
+.slot_nul:
+    mov byte [di], 0
+.slot_skip:
+    inc di
+    loop .slot_loop
+
+    dec byte [lfn_expect_seq]
+    jmp .done
+
+.invalid:
+    mov byte [lfn_active], 0
+.done:
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; calc_sfn_checksum_es_bx: ES:BX -> 11-byte SFN, returns checksum in AL
+calc_sfn_checksum_es_bx:
+    push bx
+    push cx
+    xor ax, ax                  ; AL = sum
+    mov cx, 11
+.loop:
+    mov ah, al
+    shr al, 1
+    test ah, 1
+    jz .no_carry
+    or al, 0x80
+.no_carry:
+    add al, [es:bx]
+    inc bx
+    loop .loop
+    pop cx
+    pop bx
+    ret
+
+load_fat_and_root:
+    mov ax, 1                   ; FAT1: LBA 1..2
+    mov cx, 2
+    mov dx, FAT_SEG
+    call fd_read_sectors
+    jc .err
+    mov ax, 5                   ; Root dir: LBA 5..10
+    mov cx, 6
+    mov dx, ROOT_SEG
+    call fd_read_sectors
+.err:
+    ret
+
+; parse_sfn_name: DS:SI -> ASCII name (space/NUL terminated),
+;                 DS:DI -> default 3-char ext (e.g. "COM" or "")
+;                 writes 11-byte space-padded uppercase name to sfn_buf
+parse_sfn_name:
+    push ax
+    push bx
+    push cx
+    push si
+    push di
+
+    ; Fill sfn_buf with spaces
+    push di
+    mov bx, sfn_buf
+    mov cx, 11
+.clr:
+    mov byte [bx], ' '
+    inc bx
+    loop .clr
+    pop di
+
+    xor cx, cx                  ; base count (max 8)
+    xor ah, ah                  ; saw_dot = 0
+.loop:
+    lodsb
+    test al, al
+    jz .after
+    cmp al, ' '
+    je .after
+    cmp al, '.'
+    jne .not_dot
+    mov ah, 1
+    xor cx, cx                  ; ext count (max 3)
+    jmp .loop
+.not_dot:
+    cmp al, 'a'
+    jb .up_ok
+    cmp al, 'z'
+    ja .up_ok
+    sub al, 32
+.up_ok:
+    test ah, ah
+    jnz .ext_ch
+    cmp cx, 8
+    jae .loop
+    mov bx, sfn_buf
+    add bx, cx
+    mov [bx], al
+    inc cx
+    jmp .loop
+.ext_ch:
+    cmp cx, 3
+    jae .loop
+    mov bx, sfn_buf + 8
+    add bx, cx
+    mov [bx], al
+    inc cx
+    jmp .loop
+
+.after:
+    test ah, ah
+    jnz .done
+    ; No dot supplied: copy default ext from DI
+    mov bx, sfn_buf + 8
+    mov cx, 3
+.def_ext:
+    mov al, [di]
+    test al, al
+    jz .done
+    mov [bx], al
+    inc di
+    inc bx
+    loop .def_ext
+.done:
+    pop di
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; find_root_entry: matches sfn_buf against ROOT_SEG.
+; Returns CF=0, AX=first_cluster, DX=size_lo (16-bit) or CF=1 if not found.
+find_root_entry:
+    push bx
+    push cx
+    push si
+    push di
+    push es
+
+    mov ax, ROOT_SEG
+    mov es, ax
+    xor bx, bx
+    mov cx, 192
+.loop:
+    mov al, [es:bx]
+    test al, al
+    jz .not_found
+    cmp al, 0xE5
+    je .next
+    test byte [es:bx + 11], 0x18
+    jnz .next
+
+    push cx
+    mov di, bx
+    mov si, sfn_buf
+    mov cx, 11
+    repe cmpsb
+    pop cx
+    je .found
+.next:
+    add bx, 32
+    loop .loop
+.not_found:
+    stc
+    jmp .ret
+.found:
+    mov ax, [es:bx + 26]
+    mov dx, [es:bx + 28]
+    clc
+.ret:
+    pop es
+    pop di
+    pop si
+    pop cx
+    pop bx
+    ret
+
+; next_fat12_cluster: AX = cluster -> AX = next cluster
+next_fat12_cluster:
+    push bx
+    push dx
+    push es
+    mov bx, ax
+    shr bx, 1
+    add bx, ax
+    mov dx, FAT_SEG
+    mov es, dx
+    mov dx, [es:bx]
+    test ax, 1
+    jz .even
+    mov cl, 4
+    shr dx, cl
+    jmp .out
+.even:
+    and dx, 0x0FFF
+.out:
+    mov ax, dx
+    pop es
+    pop dx
+    pop bx
+    ret
+
+do_type:
+    mov si, [arg_ptr]
+    mov di, ext_empty
+    call parse_sfn_name
+    call load_fat_and_root
+    jc .disk_err
+    call find_root_entry
+    jc .not_found
+
+    ; AX = cluster, DX = remaining bytes
+    mov [file_rem], dx
+.cl_loop:
+    cmp ax, 2
+    jb .done
+    cmp ax, 0x0FF8
+    jae .done
+    push ax
+    sub ax, 2
+    add ax, 11                  ; data LBA start on 2HD
+    mov cx, 1
+    mov dx, TMP_SEG
+    call fd_read_sectors
+    pop ax
+    jc .disk_err
+
+    ; Output min(1024, file_rem) bytes from TMP_SEG:0000
+    mov cx, [file_rem]
+    test cx, cx
+    jz .done
+    cmp cx, 1024
+    jbe .cnt_ok
+    mov cx, 1024
+.cnt_ok:
+    sub [file_rem], cx
+    push ax
+    push es
+    mov ax, TMP_SEG
+    mov es, ax
+    xor si, si
+.out_loop:
+    mov al, [es:si]
+    call con_putc
+    inc si
+    loop .out_loop
+    pop es
+    pop ax
+
+    call next_fat12_cluster
+    jmp .cl_loop
+
+.done:
+    ret
+.not_found:
+    mov dx, msg_not_found
+    mov ah, 0x09
+    int 0x21
+    ret
+.disk_err:
+    mov dx, msg_disk_err
+    mov ah, 0x09
+    int 0x21
+    ret
+
+; try_exec_com: tries to run tok_buf (+ ".COM" default) from root dir.
+; Returns CF=1 if not found (caller prints Bad command).
+try_exec_com:
+    mov si, tok_buf
+    mov di, ext_com
+    call parse_sfn_name
+    call load_fat_and_root
+    jc .not_found
+    call find_root_entry
+    jc .not_found
+
+    ; Load cluster chain into PSP_SEG+0x10 (0060:0100 == 0070:0000)
+    mov word [exec_seg], PSP_SEG + 0x10
+.load_loop:
+    cmp ax, 2
+    jb .loaded
+    cmp ax, 0x0FF8
+    jae .loaded
+    push ax
+    sub ax, 2
+    add ax, 11
+    mov cx, 1
+    mov dx, [exec_seg]
+    call fd_read_sectors
+    pop ax
+    jc .not_found
+    add word [exec_seg], 0x40   ; +1024 bytes
+    call next_fat12_cluster
+    jmp .load_loop
+
+.loaded:
+    ; Build minimal 256-byte PSP at PSP_SEG:0000
+    push es
+    mov ax, PSP_SEG
+    mov es, ax
+    xor di, di
+    mov cx, 128
+    xor ax, ax
+    rep stosw
+    mov word [es:0x00], 0x20CD  ; INT 20h
+    mov ax, [kern_ss]
+    mov [es:0x02], ax           ; top of free conventional memory
+    mov word [es:0x80], 0x0D00  ; len=0, CR
+    pop es
+
+    ; Transfer control to .COM at 0060:0100 with CS=DS=ES=SS=0060h, SP=FFFEh
+    cli
+    mov ax, PSP_SEG
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov sp, 0xFFFE
+    xor bx, bx
+    push bx                     ; RET hits PSP:0000 (INT 20h)
+    push ax
+    mov bx, 0x0100
+    push bx
+    sti
+    retf
+
+.not_found:
+    stc
     ret
 
 ; fd_read_sectors: AX=LBA, CX=count, DX=dest_seg (2HD: spt=8, heads=2, N=3, 1024B)
@@ -939,7 +1378,16 @@ cmd_ver:     db "VER", 0
 cmd_cls:     db "CLS", 0
 cmd_echo:    db "ECHO", 0
 cmd_dir:     db "DIR", 0
+cmd_type:    db "TYPE", 0
 cmd_help:    db "HELP", 0
+ext_com:     db "COM", 0
+ext_empty:   db 0
+lfn_slot_offs: db 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30
+lfn_active:  db 0
+lfn_csum:    db 0
+lfn_expect_seq: db 0
+file_rem:    dw 0
+exec_seg:    dw 0
 
 msg_banner:  db "m26dos 0.1.0 - clean-room PC-98 DOS", 0x0D, 0x0A, '$'
 msg_hma:     db "Kernel: HMA (FFFF:0010)", '$'
@@ -949,12 +1397,15 @@ msg_free_suf: db " KB", 0x0D, 0x0A, '$'
 msg_prompt:  db "A:\>", '$'
 msg_ver:     db "m26dos 0.1.0 (MS-DOS 3.30 compatible core)", 0x0D, 0x0A, '$'
 msg_dir_hdr: db "Directory of A:\", 0x0D, 0x0A, '$'
-msg_help:    db "Commands: VER, DIR, ECHO, CLS, HELP (UP/DOWN history)", 0x0D, 0x0A, '$'
+msg_help:    db "Commands: VER, DIR, TYPE, ECHO, CLS, HELP, <PROG>.COM (UP/DOWN history)", 0x0D, 0x0A, '$'
 msg_bad_cmd: db "Bad command or file name", 0x0D, 0x0A, '$'
+msg_not_found: db "File not found", 0x0D, 0x0A, '$'
 msg_disk_err: db "Disk read error", 0x0D, 0x0A, '$'
 
 cmd_buf:     times CMD_MAX db 0
 tok_buf:     times 16 db 0
+sfn_buf:     times 11 db 0
+lfn_buf:     times 261 db 0
 hist_buf:    times HIST_COUNT * HIST_STRIDE db 0
 
 kernel_end:
