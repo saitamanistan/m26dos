@@ -1032,6 +1032,7 @@ int21_handler:
 
 .fn_0c:
     ; Flush keyboard buffer then invoke AL (01h/06h/07h/08h/0Ah)
+    mov byte [cs:kbd_pending], 0
     push ax
 .fn0c_flush:
     call kbd_poll
@@ -3702,16 +3703,36 @@ kbd_echo_al:
 ; ============================================================================
 
 kbd_getc:
+    cmp byte [cs:kbd_pending], 0
+    je .from_bios
+    mov al, [cs:kbd_pending]
+    mov byte [cs:kbd_pending], 0
+    xor ah, ah
+    ret
+.from_bios:
     sti
     xor ah, ah
     int 0x18
+    test al, al
+    jnz .done
+    test ah, ah
+    jz .done
+    mov [cs:kbd_pending], ah
+.done:
     ret
 
 kbd_poll:
+    cmp byte [cs:kbd_pending], 0
+    jne .ready
     sti
     mov ah, 0x01
     int 0x18
     test bh, bh                 ; BH != 0 means key ready (sets ZF accordingly)
+    ret
+.ready:
+    mov al, [cs:kbd_pending]
+    mov bh, 1
+    test bh, bh                 ; clear ZF
     ret
 
 clear_screen:
@@ -6124,6 +6145,7 @@ hma_mode:    db 0
 kern_ss:     dw 0x9B00
 cur_drive:   db 0
 dir_saved_drv: db 0
+kbd_pending: db 0
 exec_depth:      db 0
 exec_child_psp:  dw 0
 exec_parent_psp: dw 0
