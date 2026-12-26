@@ -45,6 +45,7 @@ BOOT_TESTS = [
     "tests/boot/run_doschk4_unicorn.py",
     "tests/boot/run_doschk5_unicorn.py",
     "tests/boot/run_exec_api_unicorn.py",
+    "tests/boot/run_exec_exe_unicorn.py",
     "tests/boot/run_tsr_unicorn.py",
     "tests/boot/run_drive_b_unicorn.py",
 ]

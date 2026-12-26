@@ -2667,6 +2667,18 @@ int21_handler:
 .fn_4b_go:
     mov [cur_psp], bx
     mov byte [exec_depth], 1
+    ; Check MZ/ZM header at child_psp+0x10:0000
+    push es
+    mov ax, bx
+    add ax, 0x10
+    mov es, ax
+    mov ax, [es:0x00]
+    cmp ax, 0x5A4D
+    je .fn_4b_mz
+    cmp ax, 0x4D5A
+    je .fn_4b_mz
+    pop es
+
     mov ax, bx
     add ax, 0x1000
     cmp ax, [mcb_limit_seg]
@@ -2686,6 +2698,53 @@ int21_handler:
     push bx
     mov ax, 0x0100
     push ax
+    sti
+    retf
+
+.fn_4b_mz:
+    ; Relocate MZ .EXE loaded at child_psp+0x10:0000 (ES = child_psp+0x10)
+    mov cx, [es:0x06]           ; e_crlc
+    mov ax, [es:0x08]           ; e_cparhdr
+    mov dx, es
+    add dx, ax                  ; DX = image_seg
+    mov ax, [es:0x0E]
+    add ax, dx
+    mov [exe_ss], ax
+    mov ax, [es:0x10]
+    mov [exe_sp], ax
+    mov ax, [es:0x14]
+    mov [exe_ip], ax
+    mov ax, [es:0x16]
+    add ax, dx
+    mov [exe_cs], ax
+    mov si, [es:0x18]           ; e_lfarlc
+    push ds
+    test cx, cx
+    jz .fn_4b_mz_rel_done
+.fn_4b_mz_rel:
+    mov di, [es:si]
+    mov ax, [es:si + 2]
+    add si, 4
+    add ax, dx
+    mov ds, ax
+    add [di], dx
+    loop .fn_4b_mz_rel
+.fn_4b_mz_rel_done:
+    pop ds
+    pop es
+    mov ax, [exec_seg]
+    cmp ax, [mcb_limit_seg]
+    jbe .fn_4b_mz_mcb_ok
+    mov ax, [mcb_limit_seg]
+.fn_4b_mz_mcb_ok:
+    mov [mcb_next_seg], ax
+    cli
+    mov ds, bx
+    mov es, bx
+    mov ss, [cs:exe_ss]
+    mov sp, [cs:exe_sp]
+    push word [cs:exe_cs]
+    push word [cs:exe_ip]
     sti
     retf
 

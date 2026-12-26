@@ -125,7 +125,7 @@
 | `48h` | メモリ確保 (MCB) | P0 | **Implemented** | `jc` 16bit 桁あふれ防止済み（`DOSCHK`） |
 | `49h` | メモリ解放 (MCB) | P0 | **Stub** | no-op 成功 |
 | `4Ah` | メモリサイズ変更 (MCB) | P0 | **Implemented** | `jc` 16bit 桁あふれ防止済み（`DOSCHK2`） |
-| `4Bh` | プログラム実行 (`EXEC`) | P0 | **Implemented** | `AX=4B00h` 子 `.COM` + `AH=4Dh` 復帰（`spec-21-exec-api.md`） |
+| `4Bh` | プログラム実行 (`EXEC`) | P0 | **Implemented** | `AX=4B00h` 子 `.COM` / MZ `.EXE` + `AH=4Dh` 復帰（`spec-21-exec-api.md`, `spec-21-exec-exe.md`） |
 | `4Ch` | 終了コード付き終了 (`EXIT`) | P0 | **Implemented** | |
 | `4Dh` | 終了コード取得 | P0 | **Implemented** | |
 | `50h` | カレント PSP 設定 | P1 | **Implemented** | |
