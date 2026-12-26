@@ -69,6 +69,9 @@ kernel_body:
     ; Parse CONFIG.SYS before banner / shell loop
     call process_config_sys
 
+    ; Install built-in EMS 4.0 driver (INT 67h) unless EMS=OFF
+    call ems_init
+
     call clear_screen
 
     ; Boot banner via INT 21h AH=09h (proves relocated dispatcher works!)
@@ -222,6 +225,544 @@ xms_entry:
     xor dx, dx
     mov bl, 0xA0                ; all extended memory allocated
     retf
+
+; ============================================================================
+; Built-in EMS 4.0 Driver (Phase 4.7, SPEC-0018, INT 67h)
+; Uses 386 flat-limit temp PE copy to back 16 KiB pages at 0x00200000+.
+; Page frame: D000:0000..DFFF:000F (phys pages 0..3).
+; Device stub: 9E00:0000 (jmp far int67_handler), 9E00:000A = "EMMXXXX0".
+; ============================================================================
+EMS_STUB_SEG    equ 0x9E00
+EMS_FRAME_SEG   equ 0xD000
+EMS_POOL_PHYS   equ 0x00200000
+EMS_MAX_PAGES   equ 64
+EMS_MAX_HANDLES equ 8
+
+ems_sig:          db "EMMXXXX0"
+ems_active:       db 0
+ems_total_pages:  dw 0
+ems_free_pages:   dw 0
+ems_phys_pool:    times 4 dw 0xFFFF
+ems_handle_cnt:   times (EMS_MAX_HANDLES + 1) db 0
+ems_handle_names: times (EMS_MAX_HANDLES * 8) db 0
+ems_page_owner:   times EMS_MAX_PAGES db 0
+ems_page_log:     times EMS_MAX_PAGES db 0
+
+align 8
+ems_gdt:
+    dd 0, 0                     ; 0x00: null descriptor
+    dw 0xFFFF, 0x0000           ; 0x08: 4 GiB flat RW data descriptor
+    db 0x00, 0x92, 0xCF, 0x00
+ems_gdtr:
+    dw 15                       ; limit = 2 * 8 - 1
+    dd 0                        ; linear base filled at runtime
+
+cpu 386
+ems_init:
+    cmp byte [cs:hma_mode], 0
+    je .skip
+    cmp byte [cs:cfg_ems], 0
+    je .skip
+    push ds
+    push es
+    push ax
+    push bx
+    push cx
+    push si
+    push di
+    ; Need at least 3 MiB extended (EXPMMSZ >= 24 units of 128 KiB)
+    xor ax, ax
+    mov ds, ax
+    mov al, [0x0401]
+    cmp al, 24
+    jb .init_done
+    ; Compute available pages starting at 2 MiB (8 units above 1 MiB)
+    xor ah, ah
+    sub ax, 8
+    shl ax, 3                   ; * 8 (128 KiB / 16 KiB)
+    cmp ax, EMS_MAX_PAGES
+    jbe .cap_ok
+    mov ax, EMS_MAX_PAGES
+.cap_ok:
+    mov [cs:ems_total_pages], ax
+    mov [cs:ems_free_pages], ax
+    mov byte [cs:ems_active], 1
+
+    ; Compute linear base of ems_gdt into ems_gdtr+2
+    xor eax, eax
+    mov ax, cs
+    shl eax, 4
+    add eax, ems_gdt
+    mov [cs:ems_gdtr + 2], eax
+
+    ; Populate stub segment at EMS_STUB_SEG:0000
+    ; 0000: EA <off> <seg>  (far jmp cs:int67_handler)
+    ; 000A: "EMMXXXX0"
+    mov ax, EMS_STUB_SEG
+    mov es, ax
+    mov byte [es:0x0000], 0xEA
+    mov word [es:0x0001], int67_handler
+    mov word [es:0x0003], cs
+    push cs
+    pop ds
+    mov si, ems_sig
+    mov di, 0x000A
+    mov cx, 8
+    cld
+    rep movsb
+
+    ; Install IVT[67h] -> EMS_STUB_SEG:0000
+    xor ax, ax
+    mov es, ax
+    mov word [es:0x67 * 4], 0x0000
+    mov word [es:0x67 * 4 + 2], EMS_STUB_SEG
+
+.init_done:
+    pop di
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    pop es
+    pop ds
+.skip:
+    ret
+
+; Copy 16 KiB from linear ESI to linear EDI using temporary PE=1 flat segments.
+; Preserves all GPRs, DS, ES, IF.
+ems_copy_16k:
+    pushfd
+    push eax
+    push ecx
+    push esi
+    push edi
+    push ds
+    push es
+    cli
+    lgdt [cs:ems_gdtr]
+    mov eax, cr0
+    or al, 1
+    mov cr0, eax
+    jmp short .pe_flush
+.pe_flush:
+    mov ax, 0x08
+    mov ds, ax
+    mov es, ax
+    mov ecx, 4096               ; 4096 * 4 = 16384 bytes
+    cld
+    a32 rep movsd
+    mov eax, cr0
+    and al, 0xFE
+    mov cr0, eax
+    jmp short .rm_flush
+.rm_flush:
+    pop es
+    pop ds
+    pop edi
+    pop esi
+    pop ecx
+    pop eax
+    popfd
+    ret
+
+int67_handler:
+    cmp byte [cs:ems_active], 0
+    je .bad_fn
+    cmp ah, 0x40
+    je .status
+    cmp ah, 0x41
+    je .frame
+    cmp ah, 0x42
+    je .free_count
+    cmp ah, 0x43
+    je .alloc
+    cmp ah, 0x44
+    je .map
+    cmp ah, 0x45
+    je .dealloc
+    cmp ah, 0x46
+    je .version
+    cmp ah, 0x47
+    je .ok
+    cmp ah, 0x48
+    je .ok
+    cmp ah, 0x4B
+    je .handle_count
+    cmp ah, 0x4C
+    je .handle_pages
+    cmp ah, 0x4D
+    je .all_handle_pages
+    cmp ah, 0x53
+    je .handle_name
+.bad_fn:
+    mov ah, 0x84                ; undefined function
+    iret
+.ok:
+    xor ah, ah
+    iret
+.status:
+    xor ah, ah
+    iret
+.frame:
+    mov bx, EMS_FRAME_SEG
+    xor ah, ah
+    iret
+.free_count:
+    mov bx, [cs:ems_free_pages]
+    mov dx, [cs:ems_total_pages]
+    xor ah, ah
+    iret
+.version:
+    mov al, 0x40                ; LIM EMS 4.0
+    xor ah, ah
+    iret
+
+.alloc:
+    ; BX = requested pages -> DX = handle (1..8)
+    test bx, bx
+    jz .alloc_zero
+    cmp bx, [cs:ems_total_pages]
+    ja .alloc_oom_total
+    cmp bx, [cs:ems_free_pages]
+    ja .alloc_oom_free
+    push cx
+    push si
+    push di
+    ; Find free handle slot 1..EMS_MAX_HANDLES
+    mov si, 1
+.find_h:
+    cmp si, EMS_MAX_HANDLES
+    ja .alloc_no_handle
+    cmp byte [cs:ems_handle_cnt + si], 0
+    je .got_h
+    inc si
+    jmp .find_h
+.got_h:
+    ; Allocate BX free pages
+    mov dx, si                  ; DX = handle
+    mov cx, bx                  ; CX = remaining pages to assign
+    xor di, di                  ; DI = logical page index
+    xor si, si                  ; SI = pool index
+.alloc_loop:
+    test cx, cx
+    jz .alloc_done
+    cmp byte [cs:ems_page_owner + si], 0
+    jne .alloc_next
+    mov byte [cs:ems_page_owner + si], dl
+    push ax
+    mov ax, di
+    mov byte [cs:ems_page_log + si], al
+    pop ax
+    inc di
+    dec cx
+.alloc_next:
+    inc si
+    cmp si, [cs:ems_total_pages]
+    jb .alloc_loop
+.alloc_done:
+    mov si, dx
+    mov [cs:ems_handle_cnt + si], bl
+    sub [cs:ems_free_pages], bx
+    pop di
+    pop si
+    pop cx
+    xor ah, ah
+    iret
+.alloc_no_handle:
+    pop di
+    pop si
+    pop cx
+    mov ah, 0x85                ; no more handles
+    iret
+.alloc_zero:
+    mov ah, 0x89                ; zero pages requested
+    iret
+.alloc_oom_total:
+    mov ah, 0x87                ; more than total
+    iret
+.alloc_oom_free:
+    mov ah, 0x88                ; more than available
+    iret
+
+.map:
+    ; AL = phys (0..3), BX = log_page (0xFFFF = unmap), DX = handle
+    cmp al, 4
+    jae .map_bad_phys
+    push cx
+    push si
+    push di
+    push esi
+    push edi
+    ; Save phys in CL (0..3)
+    mov cl, al
+    xor ch, ch
+    mov di, cx
+    shl di, 1                   ; word offset into ems_phys_pool
+    ; Step 1: flush currently mapped page in this frame slot back to pool
+    mov si, [cs:ems_phys_pool + di]
+    cmp si, 0xFFFF
+    je .map_flushed
+    push ebx
+    push edx
+    movzx esi, si
+    shl esi, 14                 ; * 16384
+    add esi, EMS_POOL_PHYS
+    movzx edx, cl
+    shl edx, 14
+    add edx, (EMS_FRAME_SEG << 4)
+    ; swap: src=frame(edx), dst=pool(esi)
+    push esi
+    push edi
+    mov edi, esi
+    mov esi, edx
+    call ems_copy_16k
+    pop edi
+    pop esi
+    pop edx
+    pop ebx
+    mov word [cs:ems_phys_pool + di], 0xFFFF
+.map_flushed:
+    ; Step 2: if BX == 0xFFFF, unmap complete
+    cmp bx, 0xFFFF
+    je .map_ok
+    ; Validate handle
+    cmp dx, 1
+    jb .map_bad_handle
+    cmp dx, EMS_MAX_HANDLES
+    ja .map_bad_handle
+    push bx
+    mov bx, dx
+    mov ch, [cs:ems_handle_cnt + bx]
+    pop bx
+    test ch, ch
+    jz .map_bad_handle
+    ; Validate logical page < handle_cnt
+    cmp bh, 0
+    jne .map_bad_log
+    cmp bl, ch
+    jae .map_bad_log
+    ; Find pool index with owner==dl && log==bl
+    xor si, si
+.map_find:
+    cmp si, [cs:ems_total_pages]
+    jae .map_bad_log
+    cmp byte [cs:ems_page_owner + si], dl
+    jne .map_find_next
+    cmp byte [cs:ems_page_log + si], bl
+    je .map_found
+.map_find_next:
+    inc si
+    jmp .map_find
+.map_found:
+    ; Copy pool[si] -> frame[cl]
+    mov [cs:ems_phys_pool + di], si
+    movzx esi, si
+    shl esi, 14
+    add esi, EMS_POOL_PHYS
+    movzx edi, cl
+    shl edi, 14
+    add edi, (EMS_FRAME_SEG << 4)
+    call ems_copy_16k
+.map_ok:
+    pop edi
+    pop esi
+    pop di
+    pop si
+    pop cx
+    xor ah, ah
+    iret
+.map_bad_phys:
+    mov ah, 0x8B
+    iret
+.map_bad_handle:
+    pop edi
+    pop esi
+    pop di
+    pop si
+    pop cx
+    mov ah, 0x83
+    iret
+.map_bad_log:
+    pop edi
+    pop esi
+    pop di
+    pop si
+    pop cx
+    mov ah, 0x8A
+    iret
+
+.dealloc:
+    ; DX = handle
+    cmp dx, 1
+    jb .dealloc_bad
+    cmp dx, EMS_MAX_HANDLES
+    ja .dealloc_bad
+    push bx
+    push cx
+    push si
+    push di
+    mov bx, dx
+    mov cl, [cs:ems_handle_cnt + bx]
+    test cl, cl
+    jz .dealloc_bad_pop
+    ; Invalidate any physical frame slots mapped to this handle
+    xor di, di
+.dealloc_inv:
+    cmp di, 8
+    jae .dealloc_inv_done
+    mov si, [cs:ems_phys_pool + di]
+    cmp si, 0xFFFF
+    je .dealloc_inv_next
+    cmp byte [cs:ems_page_owner + si], dl
+    jne .dealloc_inv_next
+    mov word [cs:ems_phys_pool + di], 0xFFFF
+.dealloc_inv_next:
+    add di, 2
+    jmp .dealloc_inv
+.dealloc_inv_done:
+    ; Free all pool pages owned by DL
+    xor si, si
+.dealloc_free:
+    cmp si, [cs:ems_total_pages]
+    jae .dealloc_done
+    cmp byte [cs:ems_page_owner + si], dl
+    jne .dealloc_free_next
+    mov byte [cs:ems_page_owner + si], 0
+    mov byte [cs:ems_page_log + si], 0
+    inc word [cs:ems_free_pages]
+.dealloc_free_next:
+    inc si
+    jmp .dealloc_free
+.dealloc_done:
+    mov byte [cs:ems_handle_cnt + bx], 0
+    pop di
+    pop si
+    pop cx
+    pop bx
+    xor ah, ah
+    iret
+.dealloc_bad_pop:
+    pop di
+    pop si
+    pop cx
+    pop bx
+.dealloc_bad:
+    mov ah, 0x83
+    iret
+
+.handle_count:
+    push si
+    xor bx, bx
+    mov si, 1
+.hc_loop:
+    cmp si, EMS_MAX_HANDLES
+    ja .hc_done
+    cmp byte [cs:ems_handle_cnt + si], 0
+    je .hc_next
+    inc bx
+.hc_next:
+    inc si
+    jmp .hc_loop
+.hc_done:
+    pop si
+    xor ah, ah
+    iret
+
+.handle_pages:
+    cmp dx, 1
+    jb .hp_bad
+    cmp dx, EMS_MAX_HANDLES
+    ja .hp_bad
+    push si
+    mov si, dx
+    mov bl, [cs:ems_handle_cnt + si]
+    xor bh, bh
+    pop si
+    test bx, bx
+    jz .hp_bad
+    xor ah, ah
+    iret
+.hp_bad:
+    mov ah, 0x83
+    iret
+
+.all_handle_pages:
+    push si
+    push di
+    xor bx, bx
+    mov si, 1
+.ahp_loop:
+    cmp si, EMS_MAX_HANDLES
+    ja .ahp_done
+    mov al, [cs:ems_handle_cnt + si]
+    test al, al
+    jz .ahp_next
+    mov [es:di], si
+    mov [es:di + 2], al
+    mov byte [es:di + 3], 0
+    add di, 4
+    inc bx
+.ahp_next:
+    inc si
+    jmp .ahp_loop
+.ahp_done:
+    pop di
+    pop si
+    xor ah, ah
+    iret
+
+.handle_name:
+    cmp dx, 1
+    jb .hn_bad
+    cmp dx, EMS_MAX_HANDLES
+    ja .hn_bad
+    push cx
+    push si
+    push di
+    push ds
+    push es
+    mov bx, dx
+    dec bx
+    shl bx, 3
+    add bx, ems_handle_names
+    cmp al, 0
+    je .hn_get
+    cmp al, 1
+    je .hn_set
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    mov ah, 0x8F
+    iret
+.hn_get:
+    push cs
+    pop ds
+    mov si, bx
+    mov cx, 8
+    cld
+    rep movsb
+    jmp .hn_done
+.hn_set:
+    push cs
+    pop es
+    mov di, bx
+    mov cx, 8
+    cld
+    rep movsb
+.hn_done:
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    xor ah, ah
+    iret
+.hn_bad:
+    mov ah, 0x83
+    iret
+cpu 8086
 
 int21_handler:
     sti
