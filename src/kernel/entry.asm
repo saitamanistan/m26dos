@@ -908,6 +908,8 @@ int21_handler:
     je .fn_58
     cmp ah, 0x59
     je .fn_59
+    cmp ah, 0x5A
+    je .fn_5a
     cmp ah, 0x5B
     je .fn_5b
     cmp ah, 0x60
@@ -1769,6 +1771,8 @@ int21_handler:
     je .fn_713b
     cmp al, 0x41
     je .fn_41
+    cmp al, 0x43
+    je .fn_7143
     cmp al, 0x56
     je .fn_56
     cmp al, 0x60
@@ -1863,6 +1867,22 @@ int21_handler:
     xor ax, ax
     call iret_clr_cf
     iret
+
+.fn_7143:
+    ; LFN Get/Set File Attributes (BL=00h get, BL=01h set)
+    cmp bl, 0x00
+    je .fn_7143_get
+    cmp bl, 0x01
+    je .fn_7143_set
+    mov ax, 0x7100
+    call iret_set_cf
+    iret
+.fn_7143_get:
+    mov al, 0x00
+    jmp .fn_43
+.fn_7143_set:
+    mov al, 0x01
+    jmp .fn_43
 
 .fn_71a0:
     ; Get Volume Information: ES:DI = fsname buf, CX = buf size
@@ -2086,15 +2106,23 @@ int21_handler:
     iret
 
 .fn_43:
-    ; Get/Set file attributes (AL=00h Get)
+    ; Get/Set file attributes (AL=00h Get, AL=01h Set)
     cmp al, 0x00
+    je .fn_43_go
+    cmp al, 0x01
     jne .fn_43_bad
+.fn_43_go:
+    push ax
     push bx
     push dx
     push si
     push di
     push ds
     push es
+
+    ; Save AL (0=get, 1=set) and CX (new attr for set)
+    mov [cs:fn43_op], al
+    mov [cs:fn43_new_attr], cl
 
     ; Copy caller DS:DX to sfn_raw_buf
     mov si, dx
@@ -2126,6 +2154,8 @@ int21_handler:
     call parse_sfn_name
     call load_fat_and_root
     jc .fn43_nf
+    cmp byte [fn43_op], 1
+    je .fn43_set
     call find_root_entry_attr
     jc .fn43_nf
     xor ch, ch
@@ -2136,6 +2166,34 @@ int21_handler:
     pop si
     pop dx
     pop bx
+    pop ax
+    call iret_clr_cf
+    iret
+.fn43_set:
+    call find_root_slot_by_sfn
+    jc .fn43_nf
+    ; AX = root slot index (0..191)
+    push es
+    mov dx, ROOT_SEG
+    mov es, dx
+    mov bx, ax
+    mov cl, 5
+    shl bx, cl
+    mov al, [es:bx + 11]
+    and al, 0x18                ; preserve dir/volume bits
+    mov ah, [fn43_new_attr]
+    and ah, 0xE7
+    or al, ah
+    mov [es:bx + 11], al
+    pop es
+    call sync_fat_and_root
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop bx
+    pop ax
     call iret_clr_cf
     iret
 .fn43_dir:
@@ -2146,6 +2204,7 @@ int21_handler:
     pop si
     pop dx
     pop bx
+    pop ax
     call iret_clr_cf
     iret
 .fn43_nf:
@@ -2156,11 +2215,69 @@ int21_handler:
     pop si
     pop dx
     pop bx
+    add sp, 2
     call iret_set_cf
     iret
 .fn_43_bad:
     mov ax, 0x0001
     call iret_set_cf
+    iret
+
+; INT 21h AH=5Ah: Create Temporary File (DS:DX = writable path buf, CX = attr)
+.fn_5a:
+    push bx
+    push di
+    push si
+    mov si, dx
+.fn5a_end:
+    lodsb
+    test al, al
+    jnz .fn5a_end
+    dec si                      ; SI points to NUL terminator
+    mov bx, si                  ; BX = append offset
+.fn5a_try:
+    ; Append "TXXXXXXX.TMP\0" using tmp_seq
+    mov si, bx
+    mov byte [si], 'T'
+    mov byte [si + 1], '0'
+    mov byte [si + 2], '0'
+    mov byte [si + 3], '0'
+    mov byte [si + 4], '0'
+    mov al, [cs:tmp_seq]
+    inc byte [cs:tmp_seq]
+    mov ah, al
+    and al, 0x0F
+    add al, 'A'
+    mov [si + 5], al
+    mov al, ah
+    push cx
+    mov cl, 4
+    shr al, cl
+    pop cx
+    and al, 0x0F
+    add al, 'A'
+    mov [si + 6], al
+    mov byte [si + 7], '0'
+    mov byte [si + 8], '.'
+    mov byte [si + 9], 'T'
+    mov byte [si + 10], 'M'
+    mov byte [si + 11], 'P'
+    mov byte [si + 12], 0
+    mov ah, 0x5B
+    int 0x21
+    jnc .fn5a_ok
+    cmp ax, 0x0050
+    je .fn5a_try
+    pop si
+    pop di
+    pop bx
+    call iret_set_cf
+    iret
+.fn5a_ok:
+    pop si
+    pop di
+    pop bx
+    call iret_clr_cf
     iret
 
 .fn_4e:
@@ -3301,6 +3418,56 @@ int21_tsr_common:
     mov sp, 0x0FFE
     sti
     jmp shell_loop
+
+; find_root_slot_by_sfn: matches CS:sfn_buf in ROOT_SEG -> CF=0, AX=slot index
+find_root_slot_by_sfn:
+    push bx
+    push cx
+    push si
+    push di
+    push es
+    mov ax, ROOT_SEG
+    mov es, ax
+    xor bx, bx
+    xor dx, dx                  ; slot index
+.l:
+    cmp dx, 192
+    jae .nf
+    mov al, [es:bx]
+    test al, al
+    jz .nf
+    cmp al, 0xE5
+    je .next
+    cmp byte [es:bx + 11], 0x0F
+    je .next
+    push dx
+    mov si, sfn_buf
+    mov di, bx
+    mov cx, 11
+    repe cmpsb
+    pop dx
+    je .found
+.next:
+    add bx, 32
+    inc dx
+    jmp .l
+.found:
+    mov ax, dx
+    clc
+    pop es
+    pop di
+    pop si
+    pop cx
+    pop bx
+    ret
+.nf:
+    stc
+    pop es
+    pop di
+    pop si
+    pop cx
+    pop bx
+    ret
 
 int21_exit_common:
     mov [cs:last_rc], al
@@ -5767,6 +5934,9 @@ verify_flag: db 0
 break_flag:  db 0
 cur_psp:     dw PSP_SEG
 cur_base_psp: dw PSP_SEG
+fn43_op:      db 0
+fn43_new_attr: db 0
+tmp_seq:      db 0
 alloc_strat: dw 0
 last_err_ax: dw 0
 dta_off:     dw 0x0080

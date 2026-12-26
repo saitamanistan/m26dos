@@ -102,7 +102,7 @@
 | `40h` | ファイル書き込み (`WRITE`) | P0 | **Implemented** | `CON` 出力 + FAT12 クラスタ確保・書込 |
 | `41h` | ファイル削除 (`UNLINK`) | P0 | **Implemented** | `0xE5` + FAT12 チェーン解放 |
 | `42h` | ファイルポインタ移動 (`LSEEK`) | P0 | **Implemented** | `SET`/`CUR`/`END` |
-| `43h` | ファイル属性取得/設定 (`CHMOD`) | P0 | **Stub** | `4300h` 取得のみ実装 |
+| `43h` | ファイル属性取得/設定 (`CHMOD`) | P0 | **Implemented** | `4300h`/`4301h` (`spec-21-attr-tmp.md`, `DOSCHK4`) |
 | `44h` | デバイス `IOCTL` | P1 | **Stub** | `4400h` CON/Disk 判定 |
 | `45h` | ハンドル複製 (`DUP`) | P1 | **Implemented** | 最小検証 (`0..8`) |
 | `46h` | ハンドル強制複製 (`DUP2`) | P1 | **Implemented** | 最小検証 (`0..8`) |
@@ -111,7 +111,7 @@
 | `4Fh` | ファイル検索継続 (`FindNext`) | P0 | **Implemented** | |
 | `56h` | ファイル名変更 (`RENAME`) | P0 | **Implemented** | SFN 置換 + ROOT 同期 |
 | `57h` | ファイル日時取得/設定 | P1 | **Stub** | `5700h` 固定 `0` |
-| `5Ah` | 一時ファイル作成 | P2 | Absent | |
+| `5Ah` | 一時ファイル作成 | P2 | **Implemented** | `spec-21-attr-tmp.md` (`DOSCHK4`) |
 | `5Bh` | 新規ファイル作成（排他） | P2 | **Implemented** | 既存時 `AX=0050h, CF=1` |
 | `5Ch` | レコードロック | P2 | Absent | |
 | `60h` | パス正規化 (`TRUENAME`) | P1 | **Stub** | `"A:\<NAME>"` |
@@ -144,7 +144,7 @@
 | `713Ah` | LFN ディレクトリ削除 | P0 | **Implemented** (SFN 接続) |
 | `713Bh` | LFN カレントディレクトリ変更 | P0 | **Implemented** |
 | `7141h` | LFN ファイル削除 | P0 | **Implemented** (SFN 接続) |
-| `7143h` | LFN 属性取得/設定 | P0 | Absent |
+| `7143h` | LFN 属性取得/設定 | P0 | **Implemented** | `BL=00h/01h` (`spec-21-attr-tmp.md`, `DOSCHK4`) |
 | `7147h` | LFN カレントディレクトリ取得 | P0 | **Implemented** |
 | `714Eh` | LFN `FindFirst` | P0 | **Implemented** |
 | `714Fh` | LFN `FindNext` | P0 | **Implemented** |
