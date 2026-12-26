@@ -14,6 +14,10 @@
 | `FDOS/kernel` (FreeDOS) | https://github.com/FDOS/kernel | FreeDOS カーネル。調査・仕様抽出専用。 |
 | `dosbox-x` | https://github.com/joncampbell123/dosbox-x | DOSBox-X（PC-98 モード・DOS/LFN エッジケース確認、クロスチェック候補。リリース: https://github.com/joncampbell123/dosbox-x/releases）。 |
 
+## 上流・外部参考資料
+
+- **NEC PC-9800 MS-DOS 3.3C リファレンス資料（Vol. 1）**: https://archive.org/details/PC9800MSDOS3.3CS3.3CVol.1 （PC-98 固有の MS-DOS 3.3C 仕様確認用）
+
 ## 運用メモ
 
 - 各リポジトリのローカルチェックアウト位置は環境変数（例: `PC98_CLEAN_BIOS_DIR`）等で指定し、開発環境の絶対パスはコミットしない。
