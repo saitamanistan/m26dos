@@ -2355,7 +2355,11 @@ int21_handler:
     ; If pos_lo hit cluster boundary, advance curr_cluster
     test word [si + 8], 0x03FF
     jnz .fn3f_loop
+    push ax
+    push cx
     call load_fat_and_root
+    pop cx
+    pop ax
     jc .fn3f_done
     call next_fat12_cluster
     mov [si + 4], ax
