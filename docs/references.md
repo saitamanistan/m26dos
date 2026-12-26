@@ -12,7 +12,7 @@
 | `mc98` | https://github.com/saitamanistan/mc98 | PC-98 向け 2 画面ファイルマネージャー（Open Watcom ビルド）。VZ 連携・実アプリ検証対象としても活用可能。 |
 | `fdkernel` (FreeDOS(98)) | https://github.com/lpproj/fdkernel | FreeDOS(98) カーネル（`nec98test_cherry-picked` ブランチ等）。調査・仕様抽出専用。 |
 | `FDOS/kernel` (FreeDOS) | https://github.com/FDOS/kernel | FreeDOS カーネル。調査・仕様抽出専用。 |
-| `dosbox-x` | https://github.com/joncampbell123/dosbox-x | DOSBox-X（PC-98 モード・DOS/LFN エッジケース確認、クロスチェック候補）。 |
+| `dosbox-x` | https://github.com/joncampbell123/dosbox-x | DOSBox-X（PC-98 モード・DOS/LFN エッジケース確認、クロスチェック候補。リリース: https://github.com/joncampbell123/dosbox-x/releases）。 |
 
 ## 運用メモ
 
