@@ -152,7 +152,57 @@ int28_handler:
     iret
 
 intdc_handler:
-    ; Minimal PC-98 DOS INT DCh stub (satisfies PC-98 mode detection; full INT DCh pending)
+    ; PC-98 DOS INT DCh function/editing key table (SPEC-0029)
+    ; CL=0Ch: copy 386-byte fnkey_tbl -> DS:DX (get)
+    ; CL=0Dh: copy 386-byte DS:DX -> fnkey_tbl (set)
+    cmp cl, 0x0C
+    je .get_tbl
+    cmp cl, 0x0D
+    je .set_tbl
+    iret
+.get_tbl:
+    push ax
+    push cx
+    push si
+    push di
+    push ds
+    push es
+    cld
+    push ds
+    pop es
+    mov di, dx
+    push cs
+    pop ds
+    mov si, fnkey_tbl
+    mov cx, 193                 ; 386 / 2 words
+    rep movsw
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    pop ax
+    iret
+.set_tbl:
+    push ax
+    push cx
+    push si
+    push di
+    push ds
+    push es
+    cld
+    mov si, dx
+    push cs
+    pop es
+    mov di, fnkey_tbl
+    mov cx, 193                 ; 386 / 2 words
+    rep movsw
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    pop ax
     iret
 
 int29_handler:
@@ -1032,7 +1082,8 @@ int21_handler:
 
 .fn_0c:
     ; Flush keyboard buffer then invoke AL (01h/06h/07h/08h/0Ah)
-    mov byte [cs:kbd_pending], 0
+    mov byte [cs:kbd_seq_pos], 0
+    mov byte [cs:kbd_seq_len], 0
     push ax
 .fn0c_flush:
     call kbd_poll
@@ -3703,34 +3754,138 @@ kbd_echo_al:
 ; ============================================================================
 
 kbd_getc:
-    cmp byte [cs:kbd_pending], 0
-    je .from_bios
-    mov al, [cs:kbd_pending]
-    mov byte [cs:kbd_pending], 0
-    xor ah, ah
-    ret
-.from_bios:
+    mov al, [cs:kbd_seq_pos]
+    cmp al, [cs:kbd_seq_len]
+    jb .from_seq
     sti
     xor ah, ah
     int 0x18
     test al, al
     jnz .done
-    test ah, ah
-    jz .done
-    mov [cs:kbd_pending], ah
+    ; Extended key (AL=0, AH=PC-98 scan code): translate via INT DCh fnkey_tbl (SPEC-0029)
+    call kbd_expand_scancode
 .done:
+    ret
+.from_seq:
+    push bx
+    xor bh, bh
+    mov bl, al
+    inc al
+    mov [cs:kbd_seq_pos], al
+    mov al, [cs:kbd_seq_buf + bx]
+    xor ah, ah
+    pop bx
+    ret
+
+; Input: AH = PC-98 INT 18h scan code (AL == 0)
+; Output: AL = first translated byte (0 if unmapped), AH preserved for shell_loop
+;         remaining bytes queued in kbd_seq_buf[1..len-1]
+kbd_expand_scancode:
+    push ax
+    push bx
+    push cx
+    push si
+    mov bl, ah
+    ; F1..F10: 62h..6Bh -> offset (bl-62h)*16, len 16
+    cmp bl, 0x62
+    jb .chk_shift_f
+    cmp bl, 0x6B
+    ja .chk_shift_f
+    sub bl, 0x62
+    xor bh, bh
+    mov cl, 4
+    shl bx, cl
+    mov si, fnkey_tbl
+    add si, bx
+    mov cx, 16
+    jmp .check_label
+.chk_shift_f:
+    ; Shift+F1..F10: 82h..8Bh -> offset 160 + (bl-82h)*16, len 16
+    cmp bl, 0x82
+    jb .chk_edit
+    cmp bl, 0x8B
+    ja .chk_edit
+    sub bl, 0x82
+    xor bh, bh
+    mov cl, 4
+    shl bx, cl
+    mov si, fnkey_tbl + 160
+    add si, bx
+    mov cx, 16
+    jmp .check_label
+.chk_edit:
+    ; Editing / arrow keys: 36h..3Fh -> offset 320 + (bl-36h)*6, len 6
+    cmp bl, 0x36
+    jb .chk_e10
+    cmp bl, 0x3F
+    ja .chk_e10
+    sub bl, 0x36
+    mov al, 6
+    mul bl
+    mov si, fnkey_tbl + 320
+    add si, ax
+    mov cx, 6
+    jmp .copy_seq
+.chk_e10:
+    cmp bl, 0xAE
+    jne .unmapped
+    mov si, fnkey_tbl + 320 + 60
+    mov cx, 6
+    jmp .copy_seq
+.check_label:
+    ; If first byte is FEh, skip 6-byte display label (FEh + 5 chars)
+    cmp byte [cs:si], 0xFE
+    jne .copy_seq
+    add si, 6
+    sub cx, 6
+.copy_seq:
+    xor bx, bx
+.cp_loop:
+    test cx, cx
+    jz .cp_done
+    mov al, [cs:si]
+    test al, al
+    jz .cp_done
+    mov [cs:kbd_seq_buf + bx], al
+    inc si
+    inc bx
+    dec cx
+    jmp .cp_loop
+.cp_done:
+    test bx, bx
+    jz .unmapped
+    mov [cs:kbd_seq_len], bl
+    mov byte [cs:kbd_seq_pos], 1
+    mov al, [cs:kbd_seq_buf]
+    jmp .exp_ret
+.unmapped:
+    xor al, al
+.exp_ret:
+    pop si
+    pop cx
+    pop bx
+    ; Restore AH (scancode) while keeping AL (translated first byte)
+    pop cx                      ; saved AX (CH = scancode)
+    mov ah, ch
     ret
 
 kbd_poll:
-    cmp byte [cs:kbd_pending], 0
-    jne .ready
+    push bx
+    mov bl, [cs:kbd_seq_pos]
+    cmp bl, [cs:kbd_seq_len]
+    pop bx
+    jb .ready
     sti
     mov ah, 0x01
     int 0x18
     test bh, bh                 ; BH != 0 means key ready (sets ZF accordingly)
     ret
 .ready:
-    mov al, [cs:kbd_pending]
+    push bx
+    xor bh, bh
+    mov bl, [cs:kbd_seq_pos]
+    mov al, [cs:kbd_seq_buf + bx]
+    pop bx
     mov bh, 1
     test bh, bh                 ; clear ZF
     ret
@@ -6145,7 +6300,26 @@ hma_mode:    db 0
 kern_ss:     dw 0x9B00
 cur_drive:   db 0
 dir_saved_drv: db 0
-kbd_pending: db 0
+kbd_seq_pos: db 0
+kbd_seq_len: db 0
+kbd_seq_buf: times 16 db 0
+; PC-98 INT DCh 386-byte function/editing key table (SPEC-0029):
+;   0..159   : F1..F10 (10 x 16B)
+;   160..319 : Shift+F1..F10 (10 x 16B)
+;   320..385 : ROLL UP, ROLL DN, INS, DEL, UP, LEFT, RIGHT, DOWN, HOME, HELP, SH+HOME (11 x 6B)
+fnkey_tbl:
+    times 320 db 0
+    db 0,0,0,0,0,0              ; E0 ROLL UP (36h)
+    db 0,0,0,0,0,0              ; E1 ROLL DN (37h)
+    db 0,0,0,0,0,0              ; E2 INS     (38h)
+    db 0x7F,0,0,0,0,0           ; E3 DEL     (39h)
+    db 0x0B,0,0,0,0,0           ; E4 UP      (3Ah)
+    db 0x08,0,0,0,0,0           ; E5 LEFT    (3Bh)
+    db 0x0C,0,0,0,0,0           ; E6 RIGHT   (3Ch)
+    db 0x0A,0,0,0,0,0           ; E7 DOWN    (3Dh)
+    db 0x1A,0,0,0,0,0           ; E8 HOME    (3Eh)
+    db 0,0,0,0,0,0              ; E9 HELP    (3Fh)
+    db 0x1A,0,0,0,0,0           ; E10 SH+HOME(AEh)
 exec_depth:      db 0
 exec_child_psp:  dw 0
 exec_parent_psp: dw 0

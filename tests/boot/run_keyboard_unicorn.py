@@ -36,7 +36,7 @@ def find_free_cluster(fat: bytes, start: int = 2) -> int:
 
 
 def build_kbdchk_com() -> bytes:
-    """Tests empty/ready polls and 07h/01h/0Ah:
+    """Tests empty/ready polls, 07h/01h/0Ah, and INT DCh CL=0Ch/0Dh + extended key expansion:
       [0x0200]: AH=0Bh empty (expect 0x00)
       [0x0201]: AH=06h DL=FFh empty ZF (expect 1)
       [0x0202]: AH=07h read 'q' (no echo)
@@ -44,6 +44,10 @@ def build_kbdchk_com() -> bytes:
       [0x0204]: AH=0Ah actual len after "AB<BS>C<CR>" (expect 2)
       [0x0205..0207]: AH=0Ah buf (expect "AC\r")
       [0x0208]: magic 0xD00D (word)
+      [0x020A]: default UP (3Ah) -> 0x0B
+      [0x020B]: default DOWN (3Dh) -> 0x0A
+      [0x020C..020D]: custom F1 (FE+5 label+7Fh,21h) -> 0x7F, 0x21
+      [0x020E..020F]: custom ROLL UP (7Fh,30h) -> 0x7F, 0x30
     """
     c = bytes([
         # AH=0Bh empty -> [0200]
@@ -68,6 +72,27 @@ def build_kbdchk_com() -> bytes:
         0xA0, 0x12, 0x02, 0xA2, 0x05, 0x02,  # 'A'
         0xA0, 0x13, 0x02, 0xA2, 0x06, 0x02,  # 'C'
         0xA0, 0x14, 0x02, 0xA2, 0x07, 0x02,  # '\r'
+        # Default extended keys via AH=07h: UP (3Ah) -> [020A], DOWN (3Dh) -> [020B]
+        0xB4, 0x07, 0xCD, 0x21, 0xA2, 0x0A, 0x02,
+        0xB4, 0x07, 0xCD, 0x21, 0xA2, 0x0B, 0x02,
+        # INT DCh CL=0Ch: get 386B table into 0x0300
+        0xB1, 0x0C, 0xBA, 0x00, 0x03, 0xCD, 0xDC,
+        # Patch F1 (0x0300): FE "HELP " 7F 21 00
+        0xC6, 0x06, 0x00, 0x03, 0xFE,
+        0xC6, 0x06, 0x06, 0x03, 0x7F,
+        0xC6, 0x06, 0x07, 0x03, 0x21,
+        0xC6, 0x06, 0x08, 0x03, 0x00,
+        # Patch E0 ROLL UP (0x0300 + 320 = 0x0440): 7F 30 00
+        0xC6, 0x06, 0x40, 0x04, 0x7F,
+        0xC6, 0x06, 0x41, 0x04, 0x30,
+        0xC6, 0x06, 0x42, 0x04, 0x00,
+        # INT DCh CL=0Dh: set 386B table from 0x0300
+        0xB1, 0x0D, 0xBA, 0x00, 0x03, 0xCD, 0xDC,
+        # Read F1 (2 bytes) -> [020C..020D], ROLL UP (2 bytes) -> [020E..020F]
+        0xB4, 0x07, 0xCD, 0x21, 0xA2, 0x0C, 0x02,
+        0xB4, 0x07, 0xCD, 0x21, 0xA2, 0x0D, 0x02,
+        0xB4, 0x07, 0xCD, 0x21, 0xA2, 0x0E, 0x02,
+        0xB4, 0x07, 0xCD, 0x21, 0xA2, 0x0F, 0x02,
         # Magic 0xD00D + exit
         0xC7, 0x06, 0x08, 0x02, 0x0D, 0xD0,
         0xB8, 0x00, 0x4C, 0xCD, 0x21,
@@ -193,10 +218,16 @@ def main():
         )
         assert ok, "shell UP-arrow history recall failed"
 
-        # 3) KBDCHK.COM: 0Bh empty, 06h empty ZF, 07h 'q' no echo, 01h 'E' echo, 0Ah "AB<BS>C\r"
+        # 3) KBDCHK.COM: 0Bh empty, 06h empty ZF, 07h 'q' no echo, 01h 'E' echo, 0Ah "AB<BS>C\r",
+        #    plus default UP(3Ah)/DOWN(3Dh) and INT DCh CL=0Ch/0Dh F1(62h)/ROLL UP(36h)
         send_text(machine, bios_harness, "KBDCHK\r")
         run_slice(machine, bios_harness, 1_000_000)
         send_text(machine, bios_harness, "qEAB\x08C\r")
+        send_scancode(machine, bios_harness, 0x3A)  # UP
+        send_scancode(machine, bios_harness, 0x3D)  # DOWN
+        run_slice(machine, bios_harness, 400_000)
+        send_scancode(machine, bios_harness, 0x62)  # F1
+        send_scancode(machine, bios_harness, 0x36)  # ROLL UP
         text, _, ok = run_until(
             machine,
             bios_harness,
@@ -205,8 +236,10 @@ def main():
         )
         assert ok, "KBDCHK did not return to prompt"
 
-        raw = machine.uc.mem_read(0x00800 + 0x0200, 10)
-        st0b, zf06, c07, c01, act, b0, b1, b2, magic = struct.unpack("<BBBBBBBBH", raw)
+        raw = machine.uc.mem_read(0x00800 + 0x0200, 16)
+        st0b, zf06, c07, c01, act, b0, b1, b2, magic, up, dn, f1a, f1b, rua, rub = struct.unpack(
+            "<BBBBBBBBHBBBBBB", raw
+        )
         checks = [
             ("magic", magic == 0xD00D, f"{magic:#06x}"),
             ("0Bh_empty", st0b == 0x00, f"{st0b:#04x}"),
@@ -215,6 +248,10 @@ def main():
             ("01h_echo_E", c01 == ord("E"), chr(c01) if 32 <= c01 < 127 else hex(c01)),
             ("0Ah_actual", act == 2, str(act)),
             ("0Ah_buf", bytes([b0, b1, b2]) == b"AC\r", repr(bytes([b0, b1, b2]))),
+            ("dc_default_up_0Bh", up == 0x0B, f"{up:#04x}"),
+            ("dc_default_dn_0Ah", dn == 0x0A, f"{dn:#04x}"),
+            ("dc_custom_f1_7F21", (f1a, f1b) == (0x7F, 0x21), f"{f1a:#04x},{f1b:#04x}"),
+            ("dc_custom_rollup_7F30", (rua, rub) == (0x7F, 0x30), f"{rua:#04x},{rub:#04x}"),
         ]
         failed = [c for c in checks if not c[1]]
         for name, ok_c, val in checks:

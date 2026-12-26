@@ -30,7 +30,7 @@
 | `29h` | 高速コンソール出力 | P1 | **Implemented** | Shift_JIS 漢字 2 セル出力対応 |
 | `2Fh` | マルチプレクス割り込み | P1 | **Implemented** | XMS 3.00 (`4300h/4310h`, `spec-2f-xms.md`) |
 | `67h` | LIM EMS 4.0 | P1 | **Implemented** | `EMMXXXX0` / `D000h` / 1 MB (`spec-67-ems.md`, `EMS=OFF` 可) |
-| `DCh` | PC-98 DOS 制御スタブ | P1 | **Stub** | `iret`（VZ モード判定） |
+| `DCh` | PC-98 DOS 制御（キーテーブル） | P1 | **Implemented** | `CL=0Ch/0Dh` 386B (`spec-dc-fnkey.md`) |
 
 ---
 
