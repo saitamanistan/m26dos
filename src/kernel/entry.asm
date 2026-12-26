@@ -872,6 +872,8 @@ int21_handler:
     je .fn_49
     cmp ah, 0x4A
     je .fn_4a
+    cmp ah, 0x4B
+    je .fn_4b
     cmp ah, 0x4C
     je int21_exit_common
     cmp ah, 0x4D
@@ -2302,6 +2304,187 @@ int21_handler:
     call iret_set_cf
     iret
 
+; INT 21h AX=4B00h: Load and Execute child .COM (SPEC-0024)
+.fn_4b:
+    cmp al, 0x00
+    je .fn_4b_exec
+    mov ax, 0x0001
+    call iret_set_cf
+    iret
+.fn_4b_exec:
+    cmp byte [cs:exec_depth], 0
+    je .fn_4b_depth_ok
+    mov ax, 0x0008
+    call iret_set_cf
+    iret
+.fn_4b_depth_ok:
+    ; Save parent frame regs on parent stack, then record SS:SP
+    push ds
+    push es
+    push bp
+    push si
+    push di
+    push bx
+    push cx
+    push dx
+
+    ; Save cmdline pointer from caller ES:BX+2
+    mov ax, [es:bx + 2]
+    mov [cs:exec_cmd_off], ax
+    mov ax, [es:bx + 4]
+    mov [cs:exec_cmd_seg], ax
+
+    ; Strip path prefix from caller DS:DX and copy filename into CS:tok_buf
+    mov si, dx
+    call strip_path_prefix
+    push cs
+    pop es
+    mov di, tok_buf
+    mov cx, 15
+.fn_4b_cpy:
+    lodsb
+    test al, al
+    jz .fn_4b_cpy_end
+    cmp al, 'a'
+    jb .fn_4b_st
+    cmp al, 'z'
+    ja .fn_4b_st
+    sub al, 32
+.fn_4b_st:
+    stosb
+    loop .fn_4b_cpy
+.fn_4b_cpy_end:
+    mov byte [es:di], 0
+    push cs
+    pop ds
+    mov si, tok_buf
+    mov di, ext_empty
+    call parse_sfn_name
+    call load_fat_and_root
+    jc .fn_4b_notfound
+    call find_root_entry
+    jc .fn_4b_notfound
+
+    ; AX = first cluster; pick child PSP at mcb_next_seg
+    mov bx, [mcb_next_seg]
+    mov [exec_child_psp], bx
+    add bx, 0x10
+    cmp bx, [mcb_limit_seg]
+    jae .fn_4b_oom
+    mov [exec_seg], bx
+.fn_4b_load:
+    cmp ax, 2
+    jb .fn_4b_loaded
+    cmp ax, 0x0FF8
+    jae .fn_4b_loaded
+    mov bx, [exec_seg]
+    add bx, 0x40
+    cmp bx, [mcb_limit_seg]
+    ja .fn_4b_oom
+    push ax
+    sub ax, 2
+    add ax, 11
+    mov cx, 1
+    mov dx, [exec_seg]
+    call fd_read_sectors
+    pop ax
+    jc .fn_4b_notfound
+    add word [exec_seg], 0x40
+    call next_fat12_cluster
+    jmp .fn_4b_load
+
+.fn_4b_loaded:
+    ; Save parent stack pointer + parent MCB/PSP
+    mov [exec_parent_ss], ss
+    mov [exec_parent_sp], sp
+    mov ax, [cur_psp]
+    mov [exec_parent_psp], ax
+    mov ax, [mcb_next_seg]
+    mov [exec_parent_mcb], ax
+
+    ; Write MCB header at child_psp - 1
+    mov bx, [exec_child_psp]
+    dec bx
+    mov es, bx
+    inc bx
+    mov byte [es:0x00], 'Z'
+    mov [es:0x01], bx
+    mov ax, [mcb_limit_seg]
+    sub ax, bx
+    mov [es:0x03], ax
+
+    ; Build 256-byte child PSP at child_psp:0000
+    mov es, bx
+    xor di, di
+    mov cx, 128
+    xor ax, ax
+    rep stosw
+    mov word [es:0x00], 0x20CD
+    mov ax, [mcb_limit_seg]
+    mov [es:0x02], ax
+    mov ax, [exec_parent_psp]
+    mov [es:0x16], ax
+
+    ; Copy cmdline tail from exec_cmd_seg:exec_cmd_off -> child_psp:0080 (up to 128 B)
+    mov ax, [exec_cmd_seg]
+    test ax, ax
+    jz .fn_4b_empty_cmd
+    push ds
+    mov ds, ax
+    mov si, [cs:exec_cmd_off]
+    mov di, 0x0080
+    mov cx, 128
+    cld
+    rep movsb
+    pop ds
+    jmp .fn_4b_go
+.fn_4b_empty_cmd:
+    mov word [es:0x0080], 0x0D00
+
+.fn_4b_go:
+    mov [cur_psp], bx
+    mov byte [exec_depth], 1
+    mov ax, bx
+    add ax, 0x1000
+    cmp ax, [mcb_limit_seg]
+    jbe .fn_4b_mcb_ok
+    mov ax, [mcb_limit_seg]
+.fn_4b_mcb_ok:
+    mov [mcb_next_seg], ax
+
+    ; Launch child .COM at child_psp:0100
+    cli
+    mov ds, bx
+    mov es, bx
+    mov ss, bx
+    mov sp, 0xFFFE
+    xor ax, ax
+    push ax
+    push bx
+    mov ax, 0x0100
+    push ax
+    sti
+    retf
+
+.fn_4b_notfound:
+    mov word [cs:last_err_ax], 0x0002
+    mov ax, 0x0002
+    jmp .fn_4b_err
+.fn_4b_oom:
+    mov word [cs:last_err_ax], 0x0008
+    mov ax, 0x0008
+.fn_4b_err:
+    pop dx
+    pop cx
+    pop bx
+    pop di
+    pop si
+    pop bp
+    pop es
+    pop ds
+    call iret_set_cf
+    iret
+
 .fn_1b:
     ; Get Default/Specified Drive Allocation Info (2HD: spc=1, bps=1024, tot=1221, media=0xFE)
     mov al, 1
@@ -3074,6 +3257,28 @@ int21_handler:
 int21_exit_common:
     mov [cs:last_rc], al
     mov byte [cs:sjis_lead], 0
+    ; If launched via INT 21h AX=4B00h, return directly to parent process
+    cmp byte [cs:exec_depth], 0
+    je .to_shell
+    cli
+    mov byte [cs:exec_depth], 0
+    mov ax, [cs:exec_parent_psp]
+    mov [cs:cur_psp], ax
+    mov ax, [cs:exec_parent_mcb]
+    mov [cs:mcb_next_seg], ax
+    mov ss, [cs:exec_parent_ss]
+    mov sp, [cs:exec_parent_sp]
+    pop dx
+    pop cx
+    pop bx
+    pop di
+    pop si
+    pop bp
+    pop es
+    pop ds
+    call iret_clr_cf
+    iret
+.to_shell:
     ; Phase 3: return control directly to the built-in shell loop.
     push cs
     pop ds
@@ -5532,6 +5737,14 @@ hma_mode:    db 0
 kern_ss:     dw 0x9B00
 cur_drive:   db 0
 dir_saved_drv: db 0
+exec_depth:      db 0
+exec_child_psp:  dw 0
+exec_parent_psp: dw 0
+exec_parent_mcb: dw 0
+exec_parent_ss:  dw 0
+exec_parent_sp:  dw 0
+exec_cmd_off:    dw 0
+exec_cmd_seg:    dw 0
 last_rc:     db 0
 cur_row:     db 0
 cur_col:     db 0
