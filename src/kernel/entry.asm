@@ -1594,6 +1594,7 @@ int21_handler:
     mov ax, [cs:mcb_next_seg]
     mov cx, ax
     add cx, bx
+    jc .fn_48_oom
     cmp cx, [cs:mcb_limit_seg]
     ja .fn_48_oom
     mov [cs:mcb_next_seg], cx
@@ -1622,6 +1623,7 @@ int21_handler:
     cmp ax, PSP_SEG
     jne .fn_4a_ok
     add ax, bx
+    jc .fn_4a_oom
     cmp ax, [cs:mcb_limit_seg]
     ja .fn_4a_oom
     mov [cs:mcb_next_seg], ax
@@ -3692,7 +3694,7 @@ fd_write_sectors:
     mov al, [boot_dev]
     mov ah, 0x55                ; PC-98 INT 1Bh: MFM + Seek + WRITE
     xor bp, bp
-    int 0x1B
+    call bios_int1b
     jc .err
 
     inc di
@@ -3920,7 +3922,7 @@ fd_read_sectors:
     mov al, [boot_dev]
     mov ah, 0x56
     xor bp, bp
-    int 0x1B
+    call bios_int1b
     jc .err
 
     inc di
@@ -3938,6 +3940,43 @@ fd_read_sectors:
     pop si
     pop dx
     pop bx
+    ret
+
+; Workaround for pc98-clean-bios INT 1Bh using SS=0030:0100 stack that reaches
+; 0030:0070h (IVT 0000:0370h, INT DCh/DDh). Preserve 0000:0370h..0377h across INT 1Bh.
+saved_intdc: times 4 dw 0
+bios_int1b:
+    push ds
+    push ax
+    xor ax, ax
+    mov ds, ax
+    mov ax, [0x0370]
+    mov [cs:saved_intdc + 0], ax
+    mov ax, [0x0372]
+    mov [cs:saved_intdc + 2], ax
+    mov ax, [0x0374]
+    mov [cs:saved_intdc + 4], ax
+    mov ax, [0x0376]
+    mov [cs:saved_intdc + 6], ax
+    pop ax
+    pop ds
+    int 0x1B
+    pushf
+    push ds
+    push ax
+    xor ax, ax
+    mov ds, ax
+    mov ax, [cs:saved_intdc + 0]
+    mov [0x0370], ax
+    mov ax, [cs:saved_intdc + 2]
+    mov [0x0372], ax
+    mov ax, [cs:saved_intdc + 4]
+    mov [0x0374], ax
+    mov ax, [cs:saved_intdc + 6]
+    mov [0x0376], ax
+    pop ax
+    pop ds
+    popf
     ret
 
 ; ============================================================================
