@@ -64,6 +64,9 @@ kernel_body:
     pop es
     sti
 
+    ; Parse CONFIG.SYS before banner / shell loop
+    call process_config_sys
+
     call clear_screen
 
     ; Boot banner via INT 21h AH=09h (proves relocated dispatcher works!)
@@ -93,6 +96,9 @@ kernel_body:
     mov dx, msg_free_suf
     mov ah, 0x09
     int 0x21
+
+    ; Execute AUTOEXEC.BAT if present before interactive prompt
+    call process_autoexec_bat
 
 ; Interactive shell loop (re-entered by INT 20h / INT 21h AH=4Ch)
 shell_loop:
@@ -141,6 +147,8 @@ int29_handler:
 ; INT 2Fh: Multiplex interrupt (Phase 3.8: XMS 3.00 AX=4300h/4310h)
 int2f_handler:
     cmp byte [cs:hma_mode], 0
+    je .iret
+    cmp byte [cs:cfg_xms], 0
     je .iret
     cmp ax, 0x4300
     je .xms_check
@@ -1681,7 +1689,238 @@ fd_read_sectors:
 ; Data
 ; ============================================================================
 
+; ============================================================================
+; CONFIG.SYS & AUTOEXEC.BAT Loaders (Phase 3.9, SPEC-0010)
+; ============================================================================
+
+; load_root_file_tmp: SI = ASCIIZ name, DI = default ext
+; Loads up to 4096 bytes into TMP_SEG:0000; returns CF=0, CX=bytes_loaded or CF=1.
+load_root_file_tmp:
+    call parse_sfn_name
+    call load_fat_and_root
+    jc .fail
+    call find_root_entry
+    jc .fail
+    ; AX = first cluster, DX = size_lo
+    cmp dx, 4096
+    jbe .sz_ok
+    mov dx, 4096
+.sz_ok:
+    mov [cfg_total_len], dx
+    mov word [exec_seg], TMP_SEG
+.ld_loop:
+    cmp ax, 2
+    jb .ok
+    cmp ax, 0x0FF8
+    jae .ok
+    push ax
+    sub ax, 2
+    add ax, 11
+    mov cx, 1
+    mov dx, [exec_seg]
+    call fd_read_sectors
+    pop ax
+    jc .fail
+    add word [exec_seg], 0x40
+    call next_fat12_cluster
+    jmp .ld_loop
+.ok:
+    mov cx, [cfg_total_len]
+    clc
+    ret
+.fail:
+    stc
+    ret
+
+; read_tmp_line: reads next line from TMP_SEG:cfg_pos up to cfg_total_len
+; into cmd_buf (NUL terminated). Returns CF=1 on EOF.
+read_tmp_line:
+    mov si, [cfg_pos]
+    cmp si, [cfg_total_len]
+    jae .eof
+    xor bx, bx
+    push es
+    mov ax, TMP_SEG
+    mov es, ax
+.loop:
+    cmp si, [cfg_total_len]
+    jae .end
+    mov al, [es:si]
+    inc si
+    cmp al, 0x0D
+    je .loop
+    cmp al, 0x0A
+    je .end
+    cmp bx, CMD_MAX - 1
+    jae .loop
+    mov [cmd_buf + bx], al
+    inc bx
+    jmp .loop
+.end:
+    pop es
+    mov [cfg_pos], si
+    mov byte [cmd_buf + bx], 0
+    clc
+    ret
+.eof:
+    stc
+    ret
+
+; Uppercase cmd_buf in-place into tok_buf (max 75 chars)
+uppercase_cmd_to_tok:
+    push si
+    push di
+    mov si, cmd_buf
+    mov di, bat_line_buf
+.l:
+    lodsb
+    cmp al, 'a'
+    jb .ok
+    cmp al, 'z'
+    ja .ok
+    sub al, 32
+.ok:
+    stosb
+    test al, al
+    jnz .l
+    pop di
+    pop si
+    ret
+
+process_config_sys:
+    mov si, fname_config_sys
+    mov di, ext_empty
+    call load_root_file_tmp
+    jc .done
+    mov word [cfg_pos], 0
+.next_line:
+    call read_tmp_line
+    jc .done
+    call uppercase_cmd_to_tok
+    mov si, bat_line_buf
+    ; Skip leading spaces
+.sk:
+    lodsb
+    cmp al, ' '
+    je .sk
+    dec si
+    test al, al
+    jz .next_line
+    cmp al, ';'
+    je .next_line
+
+    ; Check "XMS=OFF" / "XMS=ON"
+    mov di, str_xms_off
+    call prefix_eq
+    jnc .set_xms_off
+    mov di, str_xms_on
+    call prefix_eq
+    jnc .set_xms_on
+    mov di, str_ems_off
+    call prefix_eq
+    jnc .set_ems_off
+    mov di, str_ems_on
+    call prefix_eq
+    jnc .set_ems_on
+    jmp .next_line
+
+.set_xms_off:
+    mov byte [cfg_xms], 0
+    jmp .next_line
+.set_xms_on:
+    mov byte [cfg_xms], 1
+    jmp .next_line
+.set_ems_off:
+    mov byte [cfg_ems], 0
+    jmp .next_line
+.set_ems_on:
+    mov byte [cfg_ems], 1
+    jmp .next_line
+.done:
+    ret
+
+process_autoexec_bat:
+    mov si, fname_autoexec
+    mov di, ext_empty
+    call load_root_file_tmp
+    jc .done
+    mov word [cfg_pos], 0
+.next_line:
+    call read_tmp_line
+    jc .done
+    call uppercase_cmd_to_tok
+    mov si, bat_line_buf
+.sk:
+    lodsb
+    cmp al, ' '
+    je .sk
+    cmp al, '@'
+    je .sk
+    dec si
+    test al, al
+    jz .next_line
+    cmp al, ';'
+    je .next_line
+
+    ; Skip REM ... and ECHO OFF
+    mov di, str_rem
+    call prefix_eq
+    jnc .next_line
+    mov di, str_echo_off
+    call prefix_eq
+    jnc .next_line
+
+    ; Execute line using original case (cmd_buf)
+    push word [cfg_pos]
+    push word [cfg_total_len]
+    call exec_command
+    pop word [cfg_total_len]
+    pop word [cfg_pos]
+    jmp .next_line
+.done:
+    ret
+
+; prefix_eq: DS:SI = text, DS:DI = NUL-terminated prefix -> CF=0 if matches
+prefix_eq:
+    push si
+    push di
+.l:
+    mov ah, [di]
+    test ah, ah
+    jz .match
+    mov al, [si]
+    cmp al, ah
+    jne .no
+    inc si
+    inc di
+    jmp .l
+.match:
+    pop di
+    pop si
+    clc
+    ret
+.no:
+    pop di
+    pop si
+    stc
+    ret
+
 boot_dev:    db 0
+cfg_xms:     db 1
+cfg_ems:     db 1
+cfg_files:   db 20
+cfg_buffers: db 20
+cfg_pos:     dw 0
+cfg_total_len: dw 0
+fname_config_sys: db "CONFIG.SYS", 0
+fname_autoexec:   db "AUTOEXEC.BAT", 0
+str_xms_off: db "XMS=OFF", 0
+str_xms_on:  db "XMS=ON", 0
+str_ems_off: db "EMS=OFF", 0
+str_ems_on:  db "EMS=ON", 0
+str_rem:     db "REM", 0
+str_echo_off: db "ECHO OFF", 0
+bat_line_buf: times CMD_MAX db 0
 hma_mode:    db 0
 kern_ss:     dw 0x9B00
 cur_drive:   db 0

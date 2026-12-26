@@ -60,7 +60,7 @@ def set_fat12(fat: bytearray, cluster: int, val: int) -> None:
 
 
 def find_free_cluster(fat: bytes, start: int = 2) -> int:
-    for c in range(start, 100):
+    for c in range(start, 1200):
         off = c + (c >> 1)
         val = struct.unpack_from("<H", fat, off)[0]
         val = (val >> 4) if (c & 1) else (val & 0x0FFF)

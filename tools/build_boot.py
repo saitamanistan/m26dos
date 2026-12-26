@@ -55,6 +55,12 @@ def main() -> int:
         default=str(DEFAULT_DISK_TOOL),
         help="path to pc98-disk CLI script (or set PC98_DISK_DIR)",
     )
+    ap.add_argument(
+        "--add-file",
+        action="append",
+        default=[],
+        help="optional extra file to inject into the image root directory (repeatable)",
+    )
     args = ap.parse_args()
 
     out_img = Path(args.out)
@@ -101,6 +107,22 @@ def main() -> int:
         ],
         check=True,
     )
+
+    # Inject optional extra files (e.g. MC98.EXE, VZ.COM, VZ.DEF) into root
+    for extra in args.add_file:
+        extra_path = Path(extra)
+        dest_name = "/" + extra_path.name.upper()
+        subprocess.run(
+            [
+                sys.executable,
+                args.pc98_disk,
+                "put",
+                str(out_img),
+                str(extra_path),
+                dest_name,
+            ],
+            check=True,
+        )
 
     # Generate raw .img and Anex86 .fdi (4096-byte header + raw 2HD data)
     fdi_out = out_img.with_suffix(".fdi")
