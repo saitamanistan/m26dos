@@ -18,6 +18,7 @@ DEFAULT_BIOS_DIR = Path(
     os.environ.get("PC98_CLEAN_BIOS_DIR", ROOT.parent / "pc98-clean-bios")
 )
 DEFAULT_IMAGE = ROOT / "build" / "m26dos-boot.img"
+DEFAULT_HDI = ROOT / "build" / "m26dos-hdd.hdi"
 
 UNIT_TESTS = [
     "tests/unit/run_phase2_tests.py",
@@ -48,7 +49,15 @@ BOOT_TESTS = [
     "tests/boot/run_exec_exe_unicorn.py",
     "tests/boot/run_tsr_unicorn.py",
     "tests/boot/run_drive_b_unicorn.py",
+    "tests/boot/run_drive_path_unicorn.py",
+    "tests/boot/run_tmpfile_unicorn.py",
     "tests/boot/run_subdir_unicorn.py",
+]
+
+HDD_TESTS = [
+    "tests/boot/run_hdd_boot_unicorn.py",
+    "tests/boot/run_fat16_edge_unicorn.py",
+    "tests/boot/run_cross_drive_tmpfile_unicorn.py",
 ]
 
 APP_TESTS = [
@@ -62,19 +71,22 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--bios-dir", default=str(DEFAULT_BIOS_DIR))
     ap.add_argument("--image", default=str(DEFAULT_IMAGE))
+    ap.add_argument("--hdi", default=str(DEFAULT_HDI))
     ap.add_argument("--fast", action="store_true", help="skip app E2E smoke tests")
     ap.add_argument("-j", "--jobs", type=int, default=4, help="parallel worker count")
     args = ap.parse_args()
 
     py = sys.executable
-    suites = list(UNIT_TESTS) + list(BOOT_TESTS)
+    suites = list(UNIT_TESTS) + list(BOOT_TESTS) + list(HDD_TESTS)
     if not args.fast:
         suites.extend(APP_TESTS)
 
     def run_one(idx: int, rel: str):
         script = ROOT / rel
         cmd = [py, str(script)]
-        if rel.startswith("tests/boot/"):
+        if rel in HDD_TESTS:
+            cmd += ["--bios-dir", args.bios_dir, "--hdi", args.hdi]
+        elif rel.startswith("tests/boot/"):
             cmd += ["--bios-dir", args.bios_dir, "--image", args.image]
         t0 = time.monotonic()
         proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
