@@ -102,7 +102,28 @@ def main() -> int:
         check=True,
     )
 
+    # Generate raw .img and Anex86 .fdi (4096-byte header + raw 2HD data)
+    fdi_out = out_img.with_suffix(".fdi")
+    subprocess.run(
+        [
+            sys.executable,
+            args.pc98_disk,
+            "mkfd",
+            str(fdi_out),
+            "--type",
+            "2hd",
+            "--container",
+            "fdi",
+        ],
+        check=True,
+    )
+    final_img = out_img.read_bytes()
+    fdi_data = bytearray(fdi_out.read_bytes())
+    fdi_data[4096 : 4096 + len(final_img)] = final_img
+    fdi_out.write_bytes(fdi_data)
+
     print(f"Built bootable m26dos 2HD image: {out_img}")
+    print(f"Built bootable m26dos 2HD FDI  : {fdi_out}")
     return 0
 
 
