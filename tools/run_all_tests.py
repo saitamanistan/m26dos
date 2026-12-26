@@ -41,6 +41,7 @@ BOOT_TESTS = [
     "tests/boot/run_exec_contract_unicorn.py",
     "tests/boot/run_doschk_unicorn.py",
     "tests/boot/run_doschk2_unicorn.py",
+    "tests/boot/run_doschk3_unicorn.py",
     "tests/boot/run_drive_b_unicorn.py",
 ]
 

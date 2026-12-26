@@ -1747,10 +1747,100 @@ int21_handler:
     je .fn_714f
     cmp al, 0x47
     je .fn_47
+    cmp al, 0x39
+    je .fn_39
+    cmp al, 0x3A
+    je .fn_3a
     cmp al, 0x3B
     je .fn_713b
+    cmp al, 0x41
+    je .fn_41
+    cmp al, 0x56
+    je .fn_56
+    cmp al, 0x60
+    je .fn_60
+    cmp al, 0x6C
+    je .fn_716c
     ; Unsupported LFN subfunction -> AX=7100h, CF=1
     mov ax, 0x7100
+    call iret_set_cf
+    iret
+
+.fn_716c:
+    ; LFN Extended Open/Create: DS:SI=path, DX=action (01h/10h/11h/12h), CX=attr
+    push dx
+    push si
+    push bx
+    mov ax, dx                  ; save action in AX
+    mov dx, si                  ; DS:DX = ASCIIZ path
+    cmp ax, 0x0001
+    je .lfn6c_open_only
+    cmp ax, 0x0010
+    je .lfn6c_creat_new
+    cmp ax, 0x0012
+    je .lfn6c_creat_trunc
+    cmp ax, 0x0011
+    je .lfn6c_open_or_creat
+    pop bx
+    pop si
+    pop dx
+    mov ax, 0x7100
+    call iret_set_cf
+    iret
+.lfn6c_open_only:
+    mov ax, 0x3D00
+    int 0x21
+    jc .lfn6c_err
+    mov cx, 1
+    jmp .lfn6c_ok
+.lfn6c_creat_new:
+    mov ah, 0x5B
+    int 0x21
+    jc .lfn6c_err
+    mov cx, 2
+    jmp .lfn6c_ok
+.lfn6c_open_or_creat:
+    mov ax, 0x3D00
+    int 0x21
+    jc .lfn6c_ooc_creat
+    mov cx, 1
+    jmp .lfn6c_ok
+.lfn6c_ooc_creat:
+    mov ah, 0x3C
+    int 0x21
+    jc .lfn6c_err
+    mov cx, 2
+    jmp .lfn6c_ok
+.lfn6c_creat_trunc:
+    ; Probe existence first so CX=3 (replaced) vs CX=2 (created)
+    push cx
+    mov ax, 0x3D00
+    int 0x21
+    mov bx, 2                   ; action_taken = created
+    jc .lfn6c_ct_go
+    push bx
+    mov bx, ax
+    mov ah, 0x3E
+    int 0x21
+    pop bx
+    mov bx, 3                   ; action_taken = replaced
+.lfn6c_ct_go:
+    pop cx
+    push bx
+    mov ah, 0x3C
+    int 0x21
+    pop cx                      ; CX = action_taken (2 or 3)
+    jc .lfn6c_err
+.lfn6c_ok:
+    pop bx
+    pop si
+    pop dx
+    call iret_clr_cf
+    iret
+.lfn6c_err:
+    pop bx
+    pop si
+    pop dx
     call iret_set_cf
     iret
 
