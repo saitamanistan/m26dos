@@ -75,6 +75,9 @@ kernel_body:
     pop es
     sti
 
+    ; Initialize HDD BPB geometry when booted from IDE .hdi (SPEC-0030)
+    call init_hdd_bpb
+
     ; Parse CONFIG.SYS before banner / shell loop
     call process_config_sys
 
@@ -1313,9 +1316,7 @@ int21_handler:
     mov word [tmp_cache_cl], 0
     push ax
     push cx
-    sub ax, 2
-    add ax, 11
-    mov cx, 1
+    call cl_to_lba_cx
     mov dx, TMP_SEG
     call fd_read_sectors
     pop cx
@@ -1359,9 +1360,7 @@ int21_handler:
     push ax
     push cx
     push dx
-    sub ax, 2
-    add ax, 11
-    mov cx, 1
+    call cl_to_lba_cx
     mov dx, TMP_SEG
     call fd_write_sectors
     pop dx
@@ -2661,9 +2660,7 @@ int21_handler:
     cmp bx, [mcb_limit_seg]
     ja .fn_4b_oom
     push ax
-    sub ax, 2
-    add ax, 11
-    mov cx, 1
+    call cl_to_lba_cx
     mov dx, [exec_seg]
     call fd_read_sectors
     pop ax
@@ -2936,9 +2933,7 @@ int21_handler:
     mov byte [es:32 + 11], 0x10
     mov word [es:32 + 26], 0    ; ".." parent = root (0)
 
-    sub ax, 2
-    add ax, 11
-    mov cx, 1
+    call cl_to_lba_cx
     mov dx, TMP_SEG
     call fd_write_sectors
     pop dx
@@ -3504,9 +3499,7 @@ int21_handler:
     je .fn3f_cached
     push ax
     push cx
-    sub ax, 2
-    add ax, 11
-    mov cx, 1
+    call cl_to_lba_cx
     mov dx, TMP_SEG
     call fd_read_sectors
     pop cx
@@ -4706,6 +4699,8 @@ load_fat_and_root:
     ret
 .reload:
     mov byte [cs:fat_root_cached_drv], 0xFF
+    cmp byte [cs:disk_is_hdd], 1
+    je .reload_hdd
     mov ax, 1                   ; FAT1: LBA 1..2
     mov cx, 2
     mov dx, FAT_SEG
@@ -4716,6 +4711,19 @@ load_fat_and_root:
     mov dx, ROOT_SEG
     call fd_read_sectors
     jc .err
+    jmp .cached
+.reload_hdd:
+    mov ax, [cs:disk_fat_lba]
+    mov cx, [cs:disk_fat_secs]
+    mov dx, FAT_SEG
+    call fd_read_sectors
+    jc .err
+    mov ax, [cs:disk_root_lba]
+    mov cx, [cs:disk_root_secs]
+    mov dx, ROOT_SEG
+    call fd_read_sectors
+    jc .err
+.cached:
     mov al, [cs:cur_drive]
     mov [cs:fat_root_cached_drv], al
     clc
@@ -4849,17 +4857,19 @@ find_root_entry:
     pop bx
     ret
 
-; next_fat12_cluster: AX = cluster -> AX = next cluster
+; next_fat12_cluster: AX = cluster -> AX = next cluster (FAT16 EOC normalized to 0x0FF8)
 next_fat12_cluster:
     push bx
     push cx
     push dx
     push es
+    mov dx, FAT_SEG
+    mov es, dx
+    cmp byte [cs:disk_is_fat16], 1
+    je .fat16
     mov bx, ax
     shr bx, 1
     add bx, ax
-    mov dx, FAT_SEG
-    mov es, dx
     mov dx, [es:bx]
     test ax, 1
     jz .even
@@ -4868,6 +4878,14 @@ next_fat12_cluster:
     jmp .out
 .even:
     and dx, 0x0FFF
+    jmp .out
+.fat16:
+    mov bx, ax
+    shl bx, 1
+    mov dx, [es:bx]
+    cmp dx, 0xFFF8
+    jb .out
+    mov dx, 0x0FF8              ; normalize FAT16 EOC for existing callers
 .out:
     mov ax, dx
     pop es
@@ -4894,9 +4912,7 @@ do_type:
     cmp ax, 0x0FF8
     jae .done
     push ax
-    sub ax, 2
-    add ax, 11                  ; data LBA start on 2HD
-    mov cx, 1
+    call cl_to_lba_cx
     mov dx, TMP_SEG
     call fd_read_sectors
     pop ax
@@ -4967,9 +4983,7 @@ try_exec_com:
     cmp bx, [mcb_limit_seg]
     ja .not_found
     push ax
-    sub ax, 2
-    add ax, 11
-    mov cx, 1
+    call cl_to_lba_cx
     mov dx, [exec_seg]
     call fd_read_sectors
     pop ax
@@ -5123,9 +5137,7 @@ try_exec_exe:
     cmp bx, [mcb_limit_seg]
     ja .not_found
     push ax
-    sub ax, 2
-    add ax, 11
-    mov cx, 1
+    call cl_to_lba_cx
     mov dx, [exec_seg]
     call fd_read_sectors
     pop ax
@@ -5232,7 +5244,9 @@ try_exec_exe:
     stc
     ret
 
-; fd_write_sectors: AX=LBA, CX=count, DX=src_seg (2HD: spt=8, heads=2, N=3, 1024B)
+; fd_write_sectors: AX=LBA, CX=count, DX=src_seg
+;   FDD 2HD: spt=8, heads=2, N=3, 1024B/sector
+;   HDD IDE: LBA form (AL=00h, AH=05h), part_lba+AX, 512B/sector (SPEC-0030)
 fd_write_sectors:
     mov word [tmp_cache_cl], 0
     push bx
@@ -5245,6 +5259,8 @@ fd_write_sectors:
     mov di, ax
     mov si, cx
     mov es, dx
+    cmp byte [cs:disk_is_hdd], 1
+    je .hdd_loop
 .loop:
     test si, si
     jz .ok
@@ -5274,6 +5290,24 @@ fd_write_sectors:
     mov es, bx
     dec si
     jmp .loop
+.hdd_loop:
+    test si, si
+    jz .ok
+    mov cx, di
+    add cx, [cs:disk_part_lo]
+    mov dx, [cs:disk_part_hi]
+    adc dx, 0
+    mov bx, 512
+    mov ax, 0x0500              ; AH=05h WRITE, AL=00h LBA form
+    xor bp, bp
+    int 0x1B
+    jc .err
+    inc di
+    mov bx, es
+    add bx, 0x20
+    mov es, bx
+    dec si
+    jmp .hdd_loop
 .ok:
     clc
 .err:
@@ -5296,6 +5330,8 @@ get_int1b_dev:
     ret
 
 sync_fat_and_root:
+    cmp byte [cs:disk_is_hdd], 1
+    je .sync_hdd
     mov ax, 1                   ; FAT1: LBA 1..2
     mov cx, 2
     mov dx, FAT_SEG
@@ -5312,8 +5348,24 @@ sync_fat_and_root:
     call fd_write_sectors
 .err:
     ret
+.sync_hdd:
+    mov ax, [cs:disk_fat_lba]
+    mov cx, [cs:disk_fat_secs]
+    mov dx, FAT_SEG
+    call fd_write_sectors
+    jc .err
+    mov ax, [cs:disk_fat2_lba]
+    mov cx, [cs:disk_fat_secs]
+    mov dx, FAT_SEG
+    call fd_write_sectors
+    jc .err
+    mov ax, [cs:disk_root_lba]
+    mov cx, [cs:disk_root_secs]
+    mov dx, ROOT_SEG
+    call fd_write_sectors
+    ret
 
-; set_fat12_cluster: AX=cluster, DX=12-bit value
+; set_fat12_cluster: AX=cluster, DX=value (handles FAT16 when disk_is_fat16=1)
 set_fat12_cluster:
     push bx
     push cx
@@ -5321,6 +5373,8 @@ set_fat12_cluster:
     push es
     mov bx, FAT_SEG
     mov es, bx
+    cmp byte [cs:disk_is_fat16], 1
+    je .fat16
     mov bx, ax
     shr bx, 1
     add bx, ax
@@ -5335,6 +5389,15 @@ set_fat12_cluster:
     and dx, 0x0FFF
     and word [es:bx], 0xF000
     or [es:bx], dx
+    jmp .done
+.fat16:
+    cmp dx, 0x0FF8
+    jb .f16_store
+    mov dx, 0xFFFF
+.f16_store:
+    mov bx, ax
+    shl bx, 1
+    mov [es:bx], dx
 .done:
     pop es
     pop dx
@@ -5471,7 +5534,90 @@ find_free_root_slot:
     pop ax
     ret
 
-; fd_read_sectors: AX=LBA, CX=count, DX=dest_seg (2HD: spt=8, heads=2, N=3, 1024B)
+; cl_to_lba_cx: AX = cluster (2..) -> AX = partition-relative LBA, CX = sectors/cluster
+cl_to_lba_cx:
+    sub ax, 2
+    cmp byte [cs:disk_is_hdd], 1
+    je .hdd
+    add ax, 11
+    mov cx, 1
+    ret
+.hdd:
+    push dx
+    xor ch, ch
+    mov cl, [cs:disk_spc]
+    mul cx                      ; AX = (cl - 2) * spc
+    add ax, [cs:disk_data_lba]
+    xor ch, ch
+    mov cl, [cs:disk_spc]
+    pop dx
+    ret
+
+; init_hdd_bpb: parses partition BPB at disk_part_lba when disk_is_hdd == 1 (SPEC-0030)
+init_hdd_bpb:
+    cmp byte [cs:disk_is_hdd], 1
+    jne .done
+    push ax
+    push bx
+    push cx
+    push dx
+    push es
+    xor ax, ax                  ; LBA 0 of partition = BPB
+    mov cx, 1
+    mov dx, TMP_SEG
+    call fd_read_sectors
+    jc .pop_done
+    mov ax, TMP_SEG
+    mov es, ax
+    mov al, [es:0x0D]           ; sectors_per_cluster
+    mov [cs:disk_spc], al
+    mov ax, [es:0x0E]           ; reserved_sectors = fat1_lba
+    mov [cs:disk_fat_lba], ax
+    mov bx, [es:0x16]           ; sectors_per_fat
+    mov [cs:disk_fat_secs], bx
+    add ax, bx
+    mov [cs:disk_fat2_lba], ax
+    mov ax, [es:0x16]
+    xor ch, ch
+    mov cl, [es:0x10]           ; num_fats
+    mul cx
+    add ax, [cs:disk_fat_lba]
+    mov [cs:disk_root_lba], ax
+    mov bx, [es:0x11]           ; root_entries
+    mov ax, bx
+    mov cl, 5
+    shl ax, cl
+    add ax, 511
+    mov cl, 9
+    shr ax, cl
+    mov [cs:disk_root_secs], ax
+    add ax, [cs:disk_root_lba]
+    mov [cs:disk_data_lba], ax
+    ; Clamp buffered FAT/root sector counts to fit FAT_SEG (2KB) and ROOT_SEG (6KB)
+    cmp word [cs:disk_fat_secs], 4
+    jbe .fat_ok
+    mov word [cs:disk_fat_secs], 4
+.fat_ok:
+    cmp word [cs:disk_root_secs], 12
+    jbe .root_ok
+    mov word [cs:disk_root_secs], 12
+.root_ok:
+    mov byte [cs:disk_is_fat16], 0
+    cmp word [es:0x16], 12
+    jbe .pop_done
+    mov byte [cs:disk_is_fat16], 1
+.pop_done:
+    pop es
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+.done:
+    ret
+
+; fd_read_sectors: AX=LBA, CX=count, DX=dest_seg
+;   FDD 2HD: spt=8, heads=2, N=3, 1024B/sector
+;   HDD IDE: LBA form (AL=00h, AH=06h), part_lba+AX, 512B/sector (SPEC-0030)
 fd_read_sectors:
     push bx
     push dx
@@ -5483,6 +5629,8 @@ fd_read_sectors:
     mov di, ax
     mov si, cx
     mov es, dx
+    cmp byte [cs:disk_is_hdd], 1
+    je .hdd_loop
 .loop:
     test si, si
     jz .ok
@@ -5512,6 +5660,24 @@ fd_read_sectors:
     mov es, bx
     dec si
     jmp .loop
+.hdd_loop:
+    test si, si
+    jz .ok
+    mov cx, di
+    add cx, [cs:disk_part_lo]
+    mov dx, [cs:disk_part_hi]
+    adc dx, 0
+    mov bx, 512
+    mov ax, 0x0600              ; AH=06h READ, AL=00h LBA form
+    xor bp, bp
+    int 0x1B
+    jc .err
+    inc di
+    mov bx, es
+    add bx, 0x20                ; +512 bytes
+    mov es, bx
+    dec si
+    jmp .hdd_loop
 .ok:
     clc
 .err:
@@ -5553,9 +5719,7 @@ load_root_file_tmp:
     cmp ax, 0x0FF8
     jae .ok
     push ax
-    sub ax, 2
-    add ax, 11
-    mov cx, 1
+    call cl_to_lba_cx
     mov dx, [exec_seg]
     call fd_read_sectors
     pop ax
@@ -6503,6 +6667,17 @@ tab_pfx:     times 12 db 0
 read_total:  dw 0
 tmp_cache_cl: dw 0
 fat_root_cached_drv: db 0xFF
+disk_is_hdd:    db 0
+disk_is_fat16:  db 0
+disk_spc:       db 1
+disk_part_lo:   dw 0
+disk_part_hi:   dw 0
+disk_fat_lba:   dw 1
+disk_fat2_lba:  dw 3
+disk_fat_secs:  dw 2
+disk_root_lba:  dw 5
+disk_root_secs: dw 6
+disk_data_lba:  dw 11
 ftab:        times 48 db 0    ; 4 slots * 12 bytes
 
 cmd_buf:     times CMD_MAX db 0
@@ -6521,12 +6696,19 @@ relocator:
     cli
     push cs
     pop ds
+    cmp al, 0x80
+    jne .after_hdd
+    cmp bx, 0x4844              ; "HD" magic from hd_ipl.asm
+    jne .after_hdd
+    mov byte [disk_is_hdd], 1
+    mov [disk_part_lo], dx
+    mov [disk_part_hi], cx
+.after_hdd:
+    mov bl, al                  ; save boot_dev in BL
     mov dx, 0x0800
     mov ss, dx
     mov sp, 0x0FFE
     cld
-
-    mov bl, al                  ; save boot_dev in BL
 
     ; Enable PC-98 A20 gate (ports F2h / F6h)
     xor al, al
