@@ -55,6 +55,8 @@ kernel_body:
     mov [es:0x20 * 4 + 2], cs
     mov word [es:0x21 * 4], int21_handler
     mov [es:0x21 * 4 + 2], cs
+    mov word [es:0x27 * 4], int27_handler
+    mov [es:0x27 * 4 + 2], cs
     mov word [es:0x28 * 4], int28_handler
     mov [es:0x28 * 4 + 2], cs
     mov word [es:0x29 * 4], int29_handler
@@ -136,6 +138,14 @@ shell_loop:
 int20_handler:
     xor al, al
     jmp int21_exit_common
+
+int27_handler:
+    ; INT 27h: Terminate and Stay Resident (DX = resident bytes from CS)
+    add dx, 15
+    mov cl, 4
+    shr dx, cl
+    xor al, al
+    jmp int21_tsr_common
 
 int28_handler:
     ; DOS idle interrupt (called by TSRs / VZ filer while polling keyboard)
@@ -826,6 +836,8 @@ int21_handler:
     je .fn_2f
     cmp ah, 0x30
     je .fn_30
+    cmp ah, 0x31
+    je int21_tsr_common
     cmp ah, 0x33
     je .fn_33
     cmp ah, 0x35
@@ -3254,6 +3266,42 @@ int21_handler:
     call iret_clr_cf
     iret
 
+int21_tsr_common:
+    ; INT 21h AH=31h: Terminate and Stay Resident (AL=rc, DX=paragraphs)
+    mov [cs:last_rc], al
+    mov byte [cs:sjis_lead], 0
+    push cs
+    pop ds
+    cmp dx, 0x0010
+    jae .tsr_min_ok
+    mov dx, 0x0010
+.tsr_min_ok:
+    mov ax, [cur_base_psp]
+    mov bx, ax
+    add bx, dx
+    cmp bx, [mcb_limit_seg]
+    jbe .tsr_cap_ok
+    mov bx, [mcb_limit_seg]
+    mov dx, bx
+    sub dx, ax
+.tsr_cap_ok:
+    ; Shrink resident MCB header at cur_base_psp - 1 to 'M', size = DX
+    dec ax
+    mov es, ax
+    mov byte [es:0x00], 'M'
+    mov [es:0x03], dx
+    ; Advance base PSP past resident TSR
+    mov [cur_base_psp], bx
+    mov [cur_psp], bx
+    mov [mcb_next_seg], bx
+    push cs
+    pop es
+    cli
+    mov ss, [kern_ss]
+    mov sp, 0x0FFE
+    sti
+    jmp shell_loop
+
 int21_exit_common:
     mov [cs:last_rc], al
     mov byte [cs:sjis_lead], 0
@@ -4392,8 +4440,12 @@ try_exec_com:
     call find_root_entry
     jc .not_found
 
-    ; Load cluster chain into PSP_SEG+0x10 with upper-bound check
-    mov word [exec_seg], PSP_SEG + 0x10
+    ; Load cluster chain into cur_base_psp+0x10 with upper-bound check
+    push ax
+    mov ax, [cur_base_psp]
+    add ax, 0x10
+    mov [exec_seg], ax
+    pop ax
 .load_loop:
     cmp ax, 2
     jb .loaded
@@ -4418,7 +4470,8 @@ try_exec_com:
 .loaded:
     ; MS-DOS compatibility: auto-dispatch MZ/ZM header inside a .COM file
     push es
-    mov ax, PSP_SEG + 0x10
+    mov ax, [cur_base_psp]
+    add ax, 0x10
     mov es, ax
     mov ax, [es:0x00]
     pop es
@@ -4429,19 +4482,26 @@ try_exec_com:
 
     ; Reset process state (DTA, ftab, MCB watermark) and build PSP + cmdline tail
     call reset_proc_state
-    mov word [mcb_next_seg], PSP_SEG + 0x1000
+    mov ax, [cur_base_psp]
+    add ax, 0x1000
+    cmp ax, [mcb_limit_seg]
+    jbe .com_mcb_ok
+    mov ax, [mcb_limit_seg]
+.com_mcb_ok:
+    mov [mcb_next_seg], ax
     push es
-    mov ax, PSP_SEG - 1
+    mov ax, [cur_base_psp]
+    mov bx, ax
+    dec ax
     mov es, ax
     mov byte [es:0x00], 'Z'     ; last block
-    mov word [es:0x01], PSP_SEG ; owner = PSP
+    mov [es:0x01], bx           ; owner = PSP
     mov ax, [mcb_limit_seg]
-    sub ax, PSP_SEG
+    sub ax, bx
     mov [es:0x03], ax           ; size in paragraphs
 
-    ; Build minimal 256-byte PSP at PSP_SEG:0000
-    mov ax, PSP_SEG
-    mov es, ax
+    ; Build minimal 256-byte PSP at cur_base_psp:0000
+    mov es, bx
     xor di, di
     mov cx, 128
     xor ax, ax
@@ -4449,13 +4509,14 @@ try_exec_com:
     mov word [es:0x00], 0x20CD  ; INT 20h
     mov ax, [mcb_limit_seg]
     mov [es:0x02], ax           ; top of free conventional memory
-    mov word [es:0x16], PSP_SEG ; parent PSP (self, never 0000h)
+    mov [es:0x16], bx           ; parent PSP (self, never 0000h)
+    mov [cur_psp], bx
     call copy_psp_cmdline
     pop es
 
-    ; Transfer control to .COM at PSP_SEG:0100 with CS=DS=ES=SS=PSP_SEG, SP=FFFEh
+    ; Transfer control to .COM at cur_base_psp:0100 with CS=DS=ES=SS=cur_base_psp, SP=FFFEh
     cli
-    mov ax, PSP_SEG
+    mov ax, [cur_base_psp]
     mov ds, ax
     mov es, ax
     mov ss, ax
@@ -4485,7 +4546,8 @@ reset_proc_state:
     xor al, al
     rep stosb
     mov word [tmp_cache_cl], 0
-    mov word [dta_seg], PSP_SEG
+    mov ax, [cur_base_psp]
+    mov [dta_seg], ax
     mov word [dta_off], 0x0080
     pop es
     pop di
@@ -5704,6 +5766,7 @@ lfn_fd_seg:  dw 0
 verify_flag: db 0
 break_flag:  db 0
 cur_psp:     dw PSP_SEG
+cur_base_psp: dw PSP_SEG
 alloc_strat: dw 0
 last_err_ax: dw 0
 dta_off:     dw 0x0080
