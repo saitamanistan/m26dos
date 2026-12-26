@@ -1757,6 +1757,10 @@ int21_handler:
     je .fn_71a0
     cmp al, 0xA1
     je .fn_71a1
+    cmp al, 0xA6
+    je .fn_71a6
+    cmp al, 0xA7
+    je .fn_71a7
     cmp al, 0x4E
     je .fn_714e
     cmp al, 0x4F
@@ -1883,6 +1887,96 @@ int21_handler:
 .fn_7143_set:
     mov al, 0x01
     jmp .fn_43
+
+.fn_71a6:
+    ; LFN Get File Info by Handle: BX=handle (0..8), DS:DX=52-byte buffer
+    cmp bx, 8
+    ja .fn_71a6_bad
+    push bx
+    push cx
+    push si
+    push di
+    push es
+    push ds
+    pop es                      ; ES:DI = caller DS:DX
+    mov di, dx
+    push di
+    mov cx, 26                  ; 52 bytes
+    xor ax, ax
+    cld
+    rep stosw
+    pop di
+    cmp bx, 5
+    jb .fn_71a6_con
+    push ds
+    push cs
+    pop ds
+    sub bx, 5
+    mov al, 12
+    mul bl
+    mov si, ftab
+    add si, ax
+    cmp byte [si], 0
+    je .fn_71a6_bad_popds
+    mov ax, [si + 6]            ; size_lo
+    pop ds
+    mov word [es:di + 0x00], 0x0020
+    mov word [es:di + 0x20], 0x5678
+    mov word [es:di + 0x22], 0x1234
+    mov [es:di + 0x24], ax
+    mov word [es:di + 0x2C], 1
+    jmp .fn_71a6_ok
+.fn_71a6_con:
+    mov word [es:di + 0x00], 0x0080
+    mov word [es:di + 0x2C], 1
+.fn_71a6_ok:
+    pop es
+    pop di
+    pop si
+    pop cx
+    pop bx
+    xor ax, ax
+    call iret_clr_cf
+    iret
+.fn_71a6_bad_popds:
+    pop ds
+    pop es
+    pop di
+    pop si
+    pop cx
+    pop bx
+.fn_71a6_bad:
+    mov word [cs:last_err_ax], 0x0006
+    mov ax, 0x0006
+    call iret_set_cf
+    iret
+
+.fn_71a7:
+    ; LFN FileTime <-> DOS Date/Time minimal stub (BL=00h/01h)
+    cmp bl, 0x00
+    je .fn_71a7_to_dos
+    cmp bl, 0x01
+    je .fn_71a7_to_ft
+    mov ax, 0x7100
+    call iret_set_cf
+    iret
+.fn_71a7_to_dos:
+    xor cx, cx
+    mov dx, 0x0021              ; 1980-01-01
+    xor ax, ax
+    call iret_clr_cf
+    iret
+.fn_71a7_to_ft:
+    push cx
+    push di
+    xor ax, ax
+    mov cx, 4
+    cld
+    rep stosw
+    pop di
+    pop cx
+    call iret_clr_cf
+    iret
 
 .fn_71a0:
     ; Get Volume Information: ES:DI = fsname buf, CX = buf size

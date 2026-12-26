@@ -153,8 +153,8 @@
 | `716Ch` | LFN 拡張オープン / 作成 | P0 | **Implemented** (`DX=01h/10h/11h/12h`) |
 | `71A0h` | ボリューム情報取得 | P0 | **Implemented** |
 | `71A1h` | LFN `FindClose` | P0 | **Implemented** |
-| `71A6h` | ハンドルからファイル情報取得 | P1 | Absent |
-| `71A7h` | ファイル時刻変換（DOS ⇔ FILETIME） | P1 | Absent |
+| `71A6h` | ハンドルからファイル情報取得 | P1 | **Implemented** | `spec-21-lfn-info.md` (`DOSCHK5`) |
+| `71A7h` | ファイル時刻変換（DOS ⇔ FILETIME） | P1 | **Stub** | `BL=00h/01h` 最小（`spec-21-lfn-info.md`, `DOSCHK5`） |
 
 ---
 
