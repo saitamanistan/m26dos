@@ -1109,6 +1109,7 @@ int21_handler:
     iret
 
 .fn_0d:
+    call flush_dirty_meta
     mov byte [cs:fat_root_cached_drv], 0xFF
     mov word [cs:tmp_cache_cl], 0
     call iret_clr_cf
@@ -1416,7 +1417,8 @@ int21_handler:
     mov [es:bx + 28], ax
     mov word [es:bx + 30], 0
     pop es
-    call sync_fat_and_root
+    mov ax, [si + 10]
+    call mark_root_dirty_idx
 
 .fn40_done:
     mov ax, [read_total]
@@ -1794,6 +1796,7 @@ int21_handler:
     cmp byte [bx], 0
     je .fn68_bad
 .fn68_ok:
+    call flush_dirty_meta
     pop ds
     pop bx
     call iret_clr_cf
@@ -3302,7 +3305,8 @@ int21_handler:
     mov word [bx + 6], 0        ; size_lo = 0
     mov word [bx + 8], 0        ; pos_lo = 0
     mov [bx + 10], dx           ; dir_idx
-    call sync_fat_and_root
+    mov ax, dx
+    call mark_root_dirty_idx
     mov ax, si
     add ax, 5
     pop es
@@ -3433,6 +3437,7 @@ int21_handler:
     cmp byte [bx], 0
     je .fn3e_bad
     mov byte [bx], 0
+    call flush_dirty_meta
     pop ds
     pop bx
     call iret_clr_cf
@@ -4699,6 +4704,8 @@ load_fat_and_root:
     ret
 .reload:
     mov byte [cs:fat_root_cached_drv], 0xFF
+    mov byte [cs:fat_dirty_mask], 0
+    mov word [cs:root_dirty_mask], 0
     cmp byte [cs:disk_is_hdd], 1
     je .reload_hdd
     mov ax, 1                   ; FAT1: LBA 1..2
@@ -5329,40 +5336,152 @@ get_int1b_dev:
     mov al, 0x91
     ret
 
-sync_fat_and_root:
+; mark_root_dirty_idx: AX = root dir entry index (0..191)
+mark_root_dirty_idx:
+    push ax
+    push cx
+    push dx
     cmp byte [cs:disk_is_hdd], 1
-    je .sync_hdd
-    mov ax, 1                   ; FAT1: LBA 1..2
-    mov cx, 2
-    mov dx, FAT_SEG
-    call fd_write_sectors
-    jc .err
-    mov ax, 3                   ; FAT2: LBA 3..4
-    mov cx, 2
-    mov dx, FAT_SEG
-    call fd_write_sectors
-    jc .err
-    mov ax, 5                   ; Root dir: LBA 5..10
-    mov cx, 6
-    mov dx, ROOT_SEG
-    call fd_write_sectors
-.err:
+    je .hdd
+    mov cl, 5                   ; 32 entries per 1024B sector
+    jmp .shift
+.hdd:
+    mov cl, 4                   ; 16 entries per 512B sector
+.shift:
+    shr ax, cl
+    cmp ax, 16
+    jae .done
+    mov cl, al
+    mov dx, 1
+    shl dx, cl
+    or [cs:root_dirty_mask], dx
+.done:
+    pop dx
+    pop cx
+    pop ax
     ret
-.sync_hdd:
+
+; flush_dirty_meta: write ONLY dirty sectors in fat_dirty_mask & root_dirty_mask
+flush_dirty_meta:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    ; Flush dirty FAT sectors (FAT1 + FAT2)
+    xor si, si                  ; sector index 0..7
+.fat_loop:
+    cmp si, 8
+    jae .root_start
+    mov cx, si
+    mov ax, 1
+    shl ax, cl
+    test [cs:fat_dirty_mask], al
+    jz .fat_next
+    ; FAT1 sector si
+    cmp byte [cs:disk_is_hdd], 1
+    je .fat_hdd
+    mov ax, 1
+    add ax, si
+    mov cx, 1
+    mov dx, si
+    mov bx, cx
+    push ax
+    mov ax, si
+    mov cl, 6                   ; * 64 paragraphs (1024B)
+    shl ax, cl
+    add ax, FAT_SEG
+    mov dx, ax
+    pop ax
+    mov cx, 1
+    call fd_write_sectors
+    ; FAT2 sector si
+    mov ax, 3
+    add ax, si
+    mov cx, 1
+    call fd_write_sectors
+    jmp .fat_next
+.fat_hdd:
     mov ax, [cs:disk_fat_lba]
-    mov cx, [cs:disk_fat_secs]
-    mov dx, FAT_SEG
+    add ax, si
+    push ax
+    mov ax, si
+    mov cl, 5                   ; * 32 paragraphs (512B)
+    shl ax, cl
+    add ax, FAT_SEG
+    mov dx, ax
+    pop ax
+    mov cx, 1
     call fd_write_sectors
-    jc .err
     mov ax, [cs:disk_fat2_lba]
-    mov cx, [cs:disk_fat_secs]
-    mov dx, FAT_SEG
+    add ax, si
+    mov cx, 1
     call fd_write_sectors
-    jc .err
+.fat_next:
+    inc si
+    jmp .fat_loop
+
+.root_start:
+    mov byte [cs:fat_dirty_mask], 0
+    xor si, si                  ; sector index 0..15
+.root_loop:
+    cmp si, 16
+    jae .all_done
+    mov cx, si
+    mov ax, 1
+    shl ax, cl
+    test [cs:root_dirty_mask], ax
+    jz .root_next
+    cmp byte [cs:disk_is_hdd], 1
+    je .root_hdd
+    mov ax, 5
+    add ax, si
+    push ax
+    mov ax, si
+    mov cl, 6                   ; * 64 paragraphs (1024B)
+    shl ax, cl
+    add ax, ROOT_SEG
+    mov dx, ax
+    pop ax
+    mov cx, 1
+    call fd_write_sectors
+    jmp .root_next
+.root_hdd:
     mov ax, [cs:disk_root_lba]
-    mov cx, [cs:disk_root_secs]
-    mov dx, ROOT_SEG
+    add ax, si
+    push ax
+    mov ax, si
+    mov cl, 5                   ; * 32 paragraphs (512B)
+    shl ax, cl
+    add ax, ROOT_SEG
+    mov dx, ax
+    pop ax
+    mov cx, 1
     call fd_write_sectors
+.root_next:
+    inc si
+    jmp .root_loop
+
+.all_done:
+    mov word [cs:root_dirty_mask], 0
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+sync_fat_and_root:
+    ; Mark all root sectors dirty, keep FAT selective if fat_dirty_mask != 0
+    mov word [cs:root_dirty_mask], 0x003F
+    cmp byte [cs:disk_is_hdd], 1
+    jne .go
+    mov word [cs:root_dirty_mask], 0x0FFF
+.go:
+    call flush_dirty_meta
+    clc
     ret
 
 ; set_fat12_cluster: AX=cluster, DX=value (handles FAT16 when disk_is_fat16=1)
@@ -5384,11 +5503,30 @@ set_fat12_cluster:
     shl dx, cl
     and word [es:bx], 0x000F
     or [es:bx], dx
-    jmp .done
+    jmp .mark_f12
 .even:
     and dx, 0x0FFF
     and word [es:bx], 0xF000
     or [es:bx], dx
+.mark_f12:
+    ; Mark FAT sector(s) containing byte offset BX (and BX+1) dirty
+    push ax
+    mov ax, bx
+    mov cl, 10                  ; 1024B/sector on 2HD
+    shr ax, cl
+    mov cl, al
+    mov al, 1
+    shl al, cl
+    or [cs:fat_dirty_mask], al
+    mov ax, bx
+    inc ax
+    mov cl, 10
+    shr ax, cl
+    mov cl, al
+    mov al, 1
+    shl al, cl
+    or [cs:fat_dirty_mask], al
+    pop ax
     jmp .done
 .fat16:
     cmp dx, 0x0FF8
@@ -5398,6 +5536,19 @@ set_fat12_cluster:
     mov bx, ax
     shl bx, 1
     mov [es:bx], dx
+    ; Mark FAT16 sector containing byte offset BX dirty (512B/sector)
+    push ax
+    mov ax, bx
+    mov cl, 9
+    shr ax, cl
+    cmp ax, 8
+    jae .f16_skip_mask
+    mov cl, al
+    mov al, 1
+    shl al, cl
+    or [cs:fat_dirty_mask], al
+.f16_skip_mask:
+    pop ax
 .done:
     pop es
     pop dx
@@ -6667,6 +6818,8 @@ tab_pfx:     times 12 db 0
 read_total:  dw 0
 tmp_cache_cl: dw 0
 fat_root_cached_drv: db 0xFF
+fat_dirty_mask: db 0
+root_dirty_mask: dw 0
 disk_is_hdd:    db 0
 disk_is_fat16:  db 0
 disk_spc:       db 1
