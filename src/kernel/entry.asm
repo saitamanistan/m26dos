@@ -688,6 +688,7 @@ int21_handler:
 
 int21_exit_common:
     mov [cs:last_rc], al
+    mov byte [cs:sjis_lead], 0
     ; Phase 3: return control directly to the built-in shell loop.
     push cs
     pop ds
@@ -871,6 +872,87 @@ con_putc:
     jmp .sync
 
 .printable:
+    ; Shift_JIS 2-byte kanji handling (SPEC-0006)
+    cmp byte [sjis_lead], 0
+    jne .sjis_emit
+
+    cmp al, 0x81
+    jb .ascii_out
+    cmp al, 0x9F
+    jbe .sjis_save
+    cmp al, 0xE0
+    jb .ascii_out
+    cmp al, 0xFC
+    ja .ascii_out
+.sjis_save:
+    mov [sjis_lead], al
+    jmp .done_no_sync
+
+.sjis_emit:
+    ; Convert Shift_JIS (AH=lead, AL=trail) -> PC-98 JIS (DL=hi-20h, DH=lo)
+    mov ah, [sjis_lead]
+    mov byte [sjis_lead], 0
+    cmp al, 0x40
+    jb .ascii_out
+    cmp al, 0x7F
+    je .ascii_out
+    cmp al, 0xFC
+    ja .ascii_out
+
+    ; hi = (lead <= 0x9F) ? (lead - 0x71)*2 + 1 : (lead - 0xB1)*2 + 1
+    cmp ah, 0x9F
+    jbe .hi_low
+    sub ah, 0xB1
+    jmp .hi_mul
+.hi_low:
+    sub ah, 0x71
+.hi_mul:
+    shl ah, 1
+    inc ah
+    ; lo and hi adjustment from trail
+    cmp al, 0x9F
+    jae .tr_hi
+    cmp al, 0x80
+    jae .tr_mid
+    sub al, 0x1F
+    jmp .tr_done
+.tr_mid:
+    sub al, 0x20
+    jmp .tr_done
+.tr_hi:
+    inc ah
+    sub al, 0x7E
+.tr_done:
+    sub ah, 0x20                ; DL = JIS hi - 0x20, DH = JIS lo
+    mov dl, ah
+    mov dh, al
+
+    ; Wrap before writing if cur_col >= 79 (needs 2 cells)
+    cmp byte [cur_col], SCREEN_COLS - 1
+    jb .kj_pos_ok
+    mov byte [cur_col], 0
+    inc byte [cur_row]
+    cmp byte [cur_row], SCREEN_ROWS
+    jb .kj_pos_ok
+    push dx
+    call scroll_up
+    pop dx
+    mov byte [cur_row], SCREEN_ROWS - 1
+.kj_pos_ok:
+    call calc_vram_di
+    mov bx, TVRAM_CHAR
+    mov es, bx
+    mov [es:di], dx             ; left cell
+    or dl, 0x80
+    mov [es:di + 2], dx         ; right cell
+    add byte [cur_col], 2
+    cmp byte [cur_col], SCREEN_COLS
+    jb .sync
+    mov byte [cur_col], 0
+    inc byte [cur_row]
+    jmp .check_scroll
+
+.ascii_out:
     push ax
     call calc_vram_di
     mov bx, TVRAM_CHAR
@@ -892,6 +974,7 @@ con_putc:
 
 .sync:
     call update_hw_cursor
+.done_no_sync:
     pop es
     pop di
     pop dx
@@ -1171,6 +1254,8 @@ exec_command:
     je do_help
 
     call try_exec_com
+    jnc .done
+    call try_exec_exe
     jnc .done
 
     mov dx, msg_bad_cmd
@@ -1713,6 +1798,123 @@ try_exec_com:
     stc
     ret
 
+; try_exec_exe: loads and runs an MZ .EXE (default ext "EXE") from root dir.
+; Zero-copy load at PSP_SEG+0x10; image_seg = PSP_SEG+0x10 + e_cparhdr.
+try_exec_exe:
+    mov si, tok_buf
+    mov di, ext_exe
+    call parse_sfn_name
+    call load_fat_and_root
+    jc .not_found
+    call find_root_entry
+    jc .not_found
+
+    ; Load entire .EXE cluster chain into PSP_SEG+0x10 (0070:0000)
+    mov word [exec_seg], PSP_SEG + 0x10
+.load_loop:
+    cmp ax, 2
+    jb .loaded
+    cmp ax, 0x0FF8
+    jae .loaded
+    push ax
+    sub ax, 2
+    add ax, 11
+    mov cx, 1
+    mov dx, [exec_seg]
+    call fd_read_sectors
+    pop ax
+    jc .not_found
+    add word [exec_seg], 0x40
+    call next_fat12_cluster
+    jmp .load_loop
+
+.loaded:
+    push es
+    mov ax, PSP_SEG + 0x10
+    mov es, ax
+
+    ; Verify MZ / ZM signature
+    mov ax, [es:0x00]
+    cmp ax, 0x5A4D
+    je .mz_ok
+    cmp ax, 0x4D5A
+    je .mz_ok
+    pop es
+    stc
+    ret
+.mz_ok:
+    ; Read header fields
+    mov cx, [es:0x06]           ; e_crlc (reloc count)
+    mov bx, [es:0x08]           ; e_cparhdr (header paragraphs)
+    mov ax, [es:0x0E]           ; e_ss
+    mov [exe_ss], ax
+    mov ax, [es:0x10]           ; e_sp
+    mov [exe_sp], ax
+    mov ax, [es:0x14]           ; e_ip
+    mov [exe_ip], ax
+    mov ax, [es:0x16]           ; e_cs
+    mov [exe_cs], ax
+    mov si, [es:0x18]           ; e_lfarlc (reloc table offset)
+
+    ; image_seg = (PSP_SEG + 0x10) + e_cparhdr
+    mov dx, PSP_SEG + 0x10
+    add dx, bx
+    mov [exe_img_seg], dx
+    add [exe_ss], dx
+    add [exe_cs], dx
+
+    ; Apply relocation fixups: word [(image_seg + rel_seg):rel_off] += image_seg
+    push ds
+    test cx, cx
+    jz .reloc_done
+.reloc_loop:
+    mov di, [es:si]             ; rel_off
+    mov ax, [es:si + 2]         ; rel_seg
+    add si, 4
+    add ax, dx                  ; target segment = image_seg + rel_seg
+    mov ds, ax
+    add [di], dx
+    loop .reloc_loop
+.reloc_done:
+    pop ds
+
+    ; Build minimal 256-byte PSP at PSP_SEG:0000
+    mov ax, PSP_SEG
+    mov es, ax
+    xor di, di
+    mov cx, 128
+    xor ax, ax
+    rep stosw
+    mov word [es:0x00], 0x20CD  ; INT 20h
+    mov ax, [kern_ss]
+    mov [es:0x02], ax
+    mov word [es:0x80], 0x0D00
+    pop es
+
+    ; Reset bump allocator above loaded EXE
+    mov ax, [exec_seg]
+    mov [mcb_next_seg], ax
+
+    ; Jump to (exe_cs:exe_ip) with DS=ES=PSP_SEG, SS:SP=(exe_ss:exe_sp)
+    cli
+    mov bx, [exe_cs]
+    mov cx, [exe_ip]
+    mov dx, [exe_ss]
+    mov bp, [exe_sp]
+    mov ax, PSP_SEG
+    mov ds, ax
+    mov es, ax
+    mov ss, dx
+    mov sp, bp
+    push bx
+    push cx
+    sti
+    retf
+
+.not_found:
+    stc
+    ret
+
 ; fd_read_sectors: AX=LBA, CX=count, DX=dest_seg (2HD: spt=8, heads=2, N=3, 1024B)
 fd_read_sectors:
     push bx
@@ -2022,7 +2224,14 @@ cmd_dir:     db "DIR", 0
 cmd_type:    db "TYPE", 0
 cmd_help:    db "HELP", 0
 ext_com:     db "COM", 0
+ext_exe:     db "EXE", 0
 ext_empty:   db 0
+sjis_lead:   db 0
+exe_ss:      dw 0
+exe_sp:      dw 0
+exe_ip:      dw 0
+exe_cs:      dw 0
+exe_img_seg: dw 0
 lfn_slot_offs: db 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30
 lfn_active:  db 0
 lfn_csum:    db 0
