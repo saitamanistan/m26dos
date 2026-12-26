@@ -667,6 +667,7 @@ int21_handler:
     push cs
     pop ds
     mov si, sfn_raw_buf
+    call strip_path_prefix
     mov di, ext_empty
     call parse_sfn_name
     call load_fat_and_root
