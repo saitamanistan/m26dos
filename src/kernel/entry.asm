@@ -1917,7 +1917,7 @@ int21_handler:
     cmp al, 0x3B
     je .fn_713b
     cmp al, 0x41
-    je .fn_41
+    je .fn_7141
     cmp al, 0x43
     je .fn_7143
     cmp al, 0x56
@@ -1931,8 +1931,26 @@ int21_handler:
     call iret_set_cf
     iret
 
+.fn_7141:
+    ; LFN UNLINK: try VFAT multi-entry delete first, else fall back to SFN AH=41h
+    call lfn_try_delete
+    jc .fn_41
+    xor ax, ax
+    call iret_clr_cf
+    iret
+
 .fn_716c:
     ; LFN Extended Open/Create: DS:SI=path, DX=action (01h/10h/11h/12h), CX=attr
+    ; Try VFAT multi-entry LFN path first (returns ZF=1 if name > 8.3 and handled)
+    call lfn_try_open_create
+    jnz .fn716c_sfn
+    jc .fn716c_lfn_err
+    call iret_clr_cf
+    iret
+.fn716c_lfn_err:
+    call iret_set_cf
+    iret
+.fn716c_sfn:
     push dx
     push si
     push bx
@@ -4901,6 +4919,783 @@ parse_sfn_name:
     pop ax
     ret
 
+; ============================================================================
+; VFAT LFN Multi-Entry Create / Open / Delete Helpers (SPEC-0033)
+; ============================================================================
+
+; lfn_copy_input: copies caller DS:SI ASCIIZ into CS:lfn_in_buf (stripping optional "X:\" prefix)
+lfn_copy_input:
+    push ax
+    push cx
+    push si
+    push di
+    push es
+    push cs
+    pop es
+    ; Skip optional drive prefix "X:"
+    cmp byte [si + 1], ':'
+    jne .chk_sl
+    add si, 2
+.chk_sl:
+    cmp byte [si], '\'
+    je .skip_sl
+    cmp byte [si], '/'
+    jne .copy
+.skip_sl:
+    inc si
+.copy:
+    mov di, lfn_in_buf
+    mov cx, 255
+.cp_l:
+    lodsb
+    stosb
+    test al, al
+    jz .cp_ok
+    loop .cp_l
+    mov byte [es:di], 0
+.cp_ok:
+    pop es
+    pop di
+    pop si
+    pop cx
+    pop ax
+    ret
+
+; lfn_is_long_name: inspects CS:lfn_in_buf -> CF=1 if exceeds 8.3 (or has spaces / multiple dots)
+lfn_is_long_name:
+    push ax
+    push bx
+    push cx
+    push si
+    push ds
+    push cs
+    pop ds
+    mov si, lfn_in_buf
+    xor cx, cx                  ; current component len
+    xor bh, bh                  ; dot count
+.il_loop:
+    lodsb
+    test al, al
+    jz .il_end
+    cmp al, ' '
+    je .is_long
+    cmp al, '.'
+    jne .il_char
+    inc bh
+    cmp bh, 1
+    ja .is_long
+    cmp cx, 8
+    ja .is_long
+    xor cx, cx
+    jmp .il_loop
+.il_char:
+    inc cx
+    test bh, bh
+    jz .il_base
+    cmp cx, 3
+    ja .is_long
+    jmp .il_loop
+.il_base:
+    cmp cx, 8
+    ja .is_long
+    jmp .il_loop
+.il_end:
+    clc
+    jmp .il_ret
+.is_long:
+    stc
+.il_ret:
+    pop ds
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; lfn_calc_csum: computes FAT VFAT checksum of 11-byte SFN at CS:sfn_buf -> AL
+lfn_calc_csum:
+    push bx
+    push cx
+    push si
+    mov si, sfn_buf
+    mov cx, 11
+    xor al, al
+.cs_loop:
+    ror al, 1
+    add al, [cs:si]
+    inc si
+    loop .cs_loop
+    pop si
+    pop cx
+    pop bx
+    ret
+
+; lfn_eq_ci: case-insensitive compare CS:lfn_in_buf vs CS:lfn_buf -> ZF=1 if equal
+lfn_eq_ci:
+    push ax
+    push si
+    push di
+    mov si, lfn_in_buf
+    mov di, lfn_buf
+.eq_loop:
+    mov al, [cs:si]
+    mov ah, [cs:di]
+    cmp al, 'a'
+    jb .a_ok
+    cmp al, 'z'
+    ja .a_ok
+    sub al, 32
+.a_ok:
+    cmp ah, 'a'
+    jb .b_ok
+    cmp ah, 'z'
+    ja .b_ok
+    sub ah, 32
+.b_ok:
+    cmp al, ah
+    jne .ne
+    test al, al
+    jz .eq
+    inc si
+    inc di
+    jmp .eq_loop
+.eq:
+    xor ax, ax                  ; ZF=1
+    jmp .eq_out
+.ne:
+    or ax, 1                    ; ZF=0
+.eq_out:
+    pop di
+    pop si
+    pop ax
+    ret
+
+; lfn_find_by_name: searches ROOT_SEG for CS:lfn_in_buf using preceding 0x0F LFN entries.
+; Output: CF=0 -> AX = sfn_idx, BX = first_lfn_idx, DX = size_lo, [last_found_dir_idx] = sfn_idx
+;         CF=1 -> not found
+lfn_find_by_name:
+    push cx
+    push si
+    push di
+    push es
+    mov ax, ROOT_SEG
+    mov es, ax
+    xor di, di                  ; di = current entry byte offset
+    mov word [cs:lfn_start_idx], 0xFFFF
+    mov byte [cs:lfn_have_buf], 0
+.f_loop:
+    cmp di, 192 * 32
+    jae .f_not_found
+    mov al, [es:di]
+    test al, al
+    jz .f_not_found
+    cmp al, 0xE5
+    je .f_reset
+    mov al, [es:di + 11]
+    cmp al, 0x0F
+    jne .f_sfn
+    ; LFN entry
+    mov al, [es:di]
+    test al, 0x40
+    jz .f_lfn_cont
+    ; Start of a new LFN sequence
+    mov ax, di
+    mov cl, 5
+    shr ax, cl
+    mov [cs:lfn_start_idx], ax
+    push ds
+    push es
+    push di
+    push cs
+    pop ds
+    push cs
+    pop es
+    mov di, lfn_buf
+    mov cx, 260
+    xor al, al
+    rep stosb
+    pop di
+    pop es
+    pop ds
+    mov al, [es:di + 13]
+    mov [cs:lfn_wr_csum], al
+    mov byte [cs:lfn_have_buf], 1
+.f_lfn_cont:
+    cmp byte [cs:lfn_have_buf], 1
+    jne .f_next
+    ; Extract ordinal (1..20) -> base char index = (ord - 1) * 13
+    mov al, [es:di]
+    and al, 0x3F
+    test al, al
+    jz .f_next
+    dec al
+    mov bl, 13
+    mul bl
+    mov si, ax                  ; SI = base char index in lfn_buf
+    ; Copy 5 + 6 + 2 UTF-16LE low bytes
+    call lfn_extract_13
+    jmp .f_next
+.f_sfn:
+    test al, 0x08               ; skip volume label
+    jnz .f_reset
+    cmp byte [cs:lfn_have_buf], 1
+    jne .f_reset
+    ; Copy SFN 11 bytes into CS:sfn_buf to verify checksum
+    push cx
+    push si
+    push di
+    push ds
+    push es
+    mov si, di
+    push es
+    pop ds
+    push cs
+    pop es
+    mov di, sfn_buf
+    mov cx, 11
+    rep movsb
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    call lfn_calc_csum
+    cmp al, [cs:lfn_wr_csum]
+    jne .f_reset
+    call lfn_eq_ci
+    jne .f_reset
+    ; Found match!
+    mov ax, di
+    mov cl, 5
+    shr ax, cl
+    mov [cs:last_found_dir_idx], ax
+    mov bx, [cs:lfn_start_idx]
+    mov dx, [es:di + 28]        ; size_lo
+    clc
+    jmp .f_ret
+.f_reset:
+    mov word [cs:lfn_start_idx], 0xFFFF
+    mov byte [cs:lfn_have_buf], 0
+.f_next:
+    add di, 32
+    jmp .f_loop
+.f_not_found:
+    stc
+.f_ret:
+    pop es
+    pop di
+    pop si
+    pop cx
+    ret
+
+; lfn_extract_13: ES:DI = 32B LFN entry, SI = char offset in CS:lfn_buf
+lfn_extract_13:
+    push ax
+    push bx
+    push cx
+    push si
+    push di
+    ; 5 chars at +1
+    mov cx, 5
+    lea bx, [di + 1]
+.e1:
+    mov al, [es:bx]
+    mov [cs:lfn_buf + si], al
+    inc si
+    add bx, 2
+    loop .e1
+    ; 6 chars at +14
+    mov cx, 6
+    lea bx, [di + 14]
+.e2:
+    mov al, [es:bx]
+    mov [cs:lfn_buf + si], al
+    inc si
+    add bx, 2
+    loop .e2
+    ; 2 chars at +28
+    mov cx, 2
+    lea bx, [di + 28]
+.e3:
+    mov al, [es:bx]
+    mov [cs:lfn_buf + si], al
+    inc si
+    add bx, 2
+    loop .e3
+    pop di
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; lfn_make_sfn_alias: generates 8.3 alias XXXXXX~1.EXT into CS:sfn_buf from CS:lfn_in_buf
+lfn_make_sfn_alias:
+    push ax
+    push bx
+    push cx
+    push si
+    push di
+    push ds
+    push es
+    push cs
+    pop ds
+    push cs
+    pop es
+    ; Fill sfn_buf with spaces
+    mov di, sfn_buf
+    mov cx, 11
+    mov al, ' '
+    rep stosb
+    ; Copy up to 6 uppercase non-space/non-dot base chars
+    mov si, lfn_in_buf
+    mov di, sfn_buf
+    xor cx, cx
+.mb_loop:
+    lodsb
+    test al, al
+    jz .mb_tilde
+    cmp al, '.'
+    je .mb_tilde
+    cmp al, ' '
+    je .mb_loop
+    cmp al, 'a'
+    jb .mb_ok
+    cmp al, 'z'
+    ja .mb_ok
+    sub al, 32
+.mb_ok:
+    cmp cx, 6
+    jae .mb_loop
+    stosb
+    inc cx
+    jmp .mb_loop
+.mb_tilde:
+    mov byte [sfn_buf + 6], '~'
+    mov byte [sfn_buf + 7], '1'
+    ; Find last dot for extension
+    mov si, lfn_in_buf
+    xor bx, bx
+.me_scan:
+    lodsb
+    test al, al
+    jz .me_have
+    cmp al, '.'
+    jne .me_scan
+    mov bx, si
+    jmp .me_scan
+.me_have:
+    test bx, bx
+    jz .me_done
+    mov si, bx
+    mov di, sfn_buf + 8
+    mov cx, 3
+.me_copy:
+    lodsb
+    test al, al
+    jz .me_done
+    cmp al, 'a'
+    jb .me_ok
+    cmp al, 'z'
+    ja .me_ok
+    sub al, 32
+.me_ok:
+    stosb
+    loop .me_copy
+.me_done:
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; lfn_find_contig_slots: AL = count (1..21) -> CF=0, AX = start slot index in ROOT_SEG
+lfn_find_contig_slots:
+    push bx
+    push cx
+    push dx
+    push es
+    xor ah, ah
+    mov dx, ax                  ; DX = needed contiguous count
+    mov ax, ROOT_SEG
+    mov es, ax
+    xor bx, bx                  ; BX = candidate start slot
+    xor cx, cx                  ; CX = run length
+    xor si, si                  ; SI = current slot
+.cs_loop:
+    cmp si, 192
+    jae .cs_fail
+    push bx
+    mov bx, si
+    push cx
+    mov cl, 5
+    shl bx, cl
+    pop cx
+    mov al, [es:bx]
+    pop bx
+    test al, al
+    jz .cs_free
+    cmp al, 0xE5
+    je .cs_free
+    xor cx, cx
+    inc si
+    mov bx, si
+    jmp .cs_loop
+.cs_free:
+    test cx, cx
+    jnz .cs_inc
+    mov bx, si
+.cs_inc:
+    inc cx
+    cmp cx, dx
+    jae .cs_ok
+    inc si
+    jmp .cs_loop
+.cs_ok:
+    mov ax, bx
+    clc
+    jmp .cs_ret
+.cs_fail:
+    stc
+.cs_ret:
+    pop es
+    pop dx
+    pop cx
+    pop bx
+    ret
+
+; lfn_put_utf16: writes char index SI from CS:lfn_in_buf (len=[lfn_in_len]) to ES:BX
+lfn_put_utf16:
+    cmp si, [cs:lfn_in_len]
+    jb .ch
+    je .nul
+    mov word [es:bx], 0xFFFF
+    ret
+.nul:
+    mov word [es:bx], 0x0000
+    ret
+.ch:
+    push ax
+    xor ah, ah
+    mov al, [cs:lfn_in_buf + si]
+    mov [es:bx], ax
+    pop ax
+    ret
+
+; lfn_try_open_create: DS:SI=path, DX=action (01h/10h/11h/12h), CX=attr
+; Returns: ZF=0 if NOT a long name (caller falls through to SFN path)
+;          ZF=1 if handled (CF=0 success with AX=handle, CX=action_taken; CF=1 error AX=code)
+lfn_try_open_create:
+    call lfn_copy_input
+    call lfn_is_long_name
+    jc .is_lfn
+    ; Not a long name -> return ZF=0
+    or ax, 1
+    ret
+.is_lfn:
+    push bx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    mov [cs:lfn_action], dx
+    mov [cs:lfn_attr], cl
+    push cs
+    pop ds
+    call load_fat_and_root
+    jc .err_io
+    ; Compute length of lfn_in_buf
+    mov si, lfn_in_buf
+    xor cx, cx
+.len_l:
+    cmp byte [si], 0
+    je .len_done
+    inc si
+    inc cx
+    jmp .len_l
+.len_done:
+    mov [lfn_in_len], cx
+    call lfn_find_by_name
+    jc .not_exist
+    ; Exists! AX = sfn_idx, DX = size_lo
+    cmp word [lfn_action], 0x0010
+    je .err_exists
+    mov di, ax                  ; DI = sfn_idx
+    ; Open existing handle
+    mov ax, ROOT_SEG
+    mov es, ax
+    mov bx, di
+    mov cl, 5
+    shl bx, cl
+    mov ax, [es:bx + 26]        ; first_cluster
+    mov dx, [es:bx + 28]        ; size_lo
+    call lfn_alloc_handle
+    jc .err_too_many
+    mov cx, 1                   ; action_taken = opened
+    jmp .ok
+
+.not_exist:
+    cmp word [lfn_action], 0x0001
+    je .err_not_found
+    ; Create new VFAT LFN entries + SFN entry
+    call lfn_make_sfn_alias
+    call lfn_calc_csum
+    mov [lfn_wr_csum], al
+    ; n_lfn = (len + 12) / 13
+    mov ax, [lfn_in_len]
+    add ax, 12
+    xor dx, dx
+    mov bx, 13
+    div bx                      ; AX = n_lfn (1..20)
+    mov [lfn_n_ent], ax
+    inc ax                      ; total slots = n_lfn + 1
+    call lfn_find_contig_slots
+    jc .err_too_many
+    mov [lfn_base_slot], ax
+
+    ; Write LFN entries in reverse order: k = n_lfn down to 1
+    mov dx, [lfn_n_ent]         ; DX = ordinal (n_lfn..1)
+    mov di, [lfn_base_slot]     ; DI = current root slot
+.wr_lfn_loop:
+    test dx, dx
+    jz .wr_sfn
+    push dx
+    push di
+    mov ax, ROOT_SEG
+    mov es, ax
+    mov bx, di
+    mov cl, 5
+    shl bx, cl                  ; ES:BX = 32B slot
+    mov al, dl
+    cmp dx, [lfn_n_ent]
+    jne .not_last_ord
+    or al, 0x40                 ; last logical entry marker
+.not_last_ord:
+    mov [es:bx + 0], al
+    mov byte [es:bx + 11], 0x0F ; VFAT LFN attribute
+    mov byte [es:bx + 12], 0x00
+    mov al, [lfn_wr_csum]
+    mov [es:bx + 13], al
+    mov word [es:bx + 26], 0x0000
+    ; Base char index = (ord - 1) * 13
+    mov ax, dx
+    dec ax
+    mov cl, 13
+    mul cl
+    mov si, ax
+    push bx
+    add bx, 1
+    mov cx, 5
+.w1:
+    call lfn_put_utf16
+    inc si
+    add bx, 2
+    loop .w1
+    pop bx
+    push bx
+    add bx, 14
+    mov cx, 6
+.w2:
+    call lfn_put_utf16
+    inc si
+    add bx, 2
+    loop .w2
+    pop bx
+    push bx
+    add bx, 28
+    mov cx, 2
+.w3:
+    call lfn_put_utf16
+    inc si
+    add bx, 2
+    loop .w3
+    pop bx
+    mov ax, di
+    call mark_root_dirty_idx
+    pop di
+    pop dx
+    inc di
+    dec dx
+    jmp .wr_lfn_loop
+
+.wr_sfn:
+    ; Write SFN entry at slot DI
+    mov ax, ROOT_SEG
+    mov es, ax
+    mov bx, di
+    mov cl, 5
+    shl bx, cl
+    push di
+    push bx
+    mov di, bx
+    mov si, sfn_buf
+    mov cx, 11
+    rep movsb
+    pop bx
+    pop di
+    mov al, [lfn_attr]
+    test al, al
+    jnz .attr_ok
+    mov al, 0x20
+.attr_ok:
+    mov [es:bx + 11], al
+    xor ax, ax
+    mov [es:bx + 12], ax
+    mov [es:bx + 14], ax
+    mov [es:bx + 16], ax
+    mov [es:bx + 18], ax
+    mov [es:bx + 20], ax
+    mov [es:bx + 22], ax
+    mov [es:bx + 24], ax
+    mov word [es:bx + 26], 0    ; first_cluster = 0
+    mov word [es:bx + 28], 0    ; size_lo = 0
+    mov word [es:bx + 30], 0    ; size_hi = 0
+    mov ax, di
+    call mark_root_dirty_idx
+    call flush_dirty_meta
+    xor ax, ax                  ; first_cluster = 0
+    xor dx, dx                  ; size_lo = 0
+    call lfn_alloc_handle
+    jc .err_too_many
+    mov cx, 2                   ; action_taken = created
+.ok:
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop bx
+    push ax
+    xor ax, ax                  ; ZF=1
+    pop ax
+    clc                         ; CF=0
+    ret
+.err_not_found:
+    mov ax, 0x0002
+    jmp .err_out
+.err_exists:
+    mov ax, 0x0050
+    jmp .err_out
+.err_too_many:
+    mov ax, 0x0004
+    jmp .err_out
+.err_io:
+    mov ax, 0x0005
+.err_out:
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop bx
+    push ax
+    xor ax, ax                  ; ZF=1
+    pop ax
+    stc                         ; CF=1
+    ret
+
+; lfn_alloc_handle: AX=first_cl, DX=size_lo, DI=dir_idx -> CF=0, AX=handle (5..8)
+lfn_alloc_handle:
+    push bx
+    push cx
+    push si
+    mov bx, ftab
+    mov cx, 4
+    xor si, si
+.ah_l:
+    cmp byte [cs:bx], 0
+    je .ah_got
+    add bx, 12
+    inc si
+    loop .ah_l
+    stc
+    jmp .ah_ret
+.ah_got:
+    mov byte [cs:bx], 1
+    mov [cs:bx + 2], ax
+    mov [cs:bx + 4], ax
+    mov [cs:bx + 6], dx
+    mov word [cs:bx + 8], 0
+    mov [cs:bx + 10], di
+    mov ax, si
+    add ax, 5
+    clc
+.ah_ret:
+    pop si
+    pop cx
+    pop bx
+    ret
+
+; lfn_try_delete: DS:DX = ASCIIZ path -> CF=0 if deleted as LFN, CF=1 if not found
+lfn_try_delete:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    mov si, dx
+    call lfn_copy_input
+    call lfn_is_long_name
+    jnc .td_fail
+    push cs
+    pop ds
+    call load_fat_and_root
+    jc .td_fail
+    call lfn_find_by_name
+    jc .td_fail
+    ; AX = sfn_idx, BX = first_lfn_idx
+    mov si, ax                  ; SI = sfn_idx
+    mov di, bx                  ; DI = first_lfn_idx
+    mov ax, ROOT_SEG
+    mov es, ax
+    ; Free FAT chain from SFN entry
+    push bx
+    mov bx, si
+    mov cl, 5
+    shl bx, cl
+    mov ax, [es:bx + 26]
+    pop bx
+    cmp ax, 2
+    jb .td_mark
+    call free_fat12_chain
+.td_mark:
+    ; Mark every entry from first_lfn_idx..sfn_idx as 0xE5
+    mov dx, di
+.td_loop:
+    cmp dx, si
+    ja .td_flush
+    mov bx, dx
+    mov cl, 5
+    shl bx, cl
+    mov byte [es:bx], 0xE5
+    mov ax, dx
+    call mark_root_dirty_idx
+    inc dx
+    jmp .td_loop
+.td_flush:
+    call flush_dirty_meta
+    clc
+    jmp .td_ret
+.td_fail:
+    stc
+.td_ret:
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
 ; find_root_entry: matches sfn_buf against ROOT_SEG.
 ; Returns CF=0, AX=first_cluster, DX=size_lo (16-bit) or CF=1 if not found.
 ; bcd_to_bin: AL = packed BCD -> AL = binary (preserves other regs)
@@ -7014,6 +7809,15 @@ fat_root_cached_drv: db 0xFF
 fat_dirty_mask:     db 0
 root_dirty_mask:    dw 0
 last_found_dir_idx: dw 0xFFFF
+lfn_in_buf:         times 260 db 0
+lfn_in_len:         dw 0
+lfn_action:         dw 0
+lfn_attr:           db 0
+lfn_wr_csum:        db 0
+lfn_have_buf:       db 0
+lfn_n_ent:          dw 0
+lfn_base_slot:      dw 0
+lfn_start_idx:      dw 0xFFFF
 disk_is_hdd:    db 0
 disk_is_fat16:  db 0
 disk_spc:       db 1
