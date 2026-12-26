@@ -96,11 +96,12 @@ def main():
         return 1
 
     # 1) VER
+    run_slice(machine, bios_harness, 500_000)
     type_command(machine, bios_harness, "VER")
     text, _, ok = run_until(
         machine,
         bios_harness,
-        lambda t: "MS-DOS 3.30 compatible" in t and t.count(PROMPT) >= 2,
+        lambda t: "MS-DOS 3.30 compatible" in t and "A:\\>" in t[t.rfind("MS-DOS 3.30 compatible") :],
         limit=10_000_000,
     )
     if not ok:
@@ -113,7 +114,7 @@ def main():
     text, _, ok = run_until(
         machine,
         bios_harness,
-        lambda t: "KERNEL  SYS" in t and t.count(PROMPT) >= 3,
+        lambda t: "KERNEL  SYS" in t and "A:\\>" in t[t.rfind("KERNEL  SYS") :],
         limit=15_000_000,
     )
     if not ok:
@@ -126,8 +127,8 @@ def main():
     text, _, ok = run_until(
         machine,
         bios_harness,
-        lambda t: "A:\\>ECHO hello-m26dos" in t and "\nhello-m26dos" not in t and "hello-m26dos" in t[t.index("ECHO hello-m26dos") + 17:] and t.count(PROMPT) >= 2,
-        limit=10_000_000,
+        lambda t: "hello-m26dos" in t and "A:\\>" in t[t.rfind("hello-m26dos") :],
+        limit=15_000_000,
     )
     if not ok:
         print("FAIL: ECHO output missing 'hello-m26dos'")

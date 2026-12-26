@@ -245,7 +245,7 @@ int25_26_common:
     mov ds, ax
     xor si, si
     mov cx, 512
-    cmp byte [cs:disk_is_hdd], 1
+    call is_cur_hdd
     jne .cp_rd
     mov cx, 256
 .cp_rd:
@@ -269,7 +269,7 @@ int25_26_common:
     mov es, ax
     xor di, di
     mov cx, 512
-    cmp byte [cs:disk_is_hdd], 1
+    call is_cur_hdd
     jne .cp_wr
     mov cx, 256
 .cp_wr:
@@ -286,7 +286,7 @@ int25_26_common:
     pop ax
     inc ax
     add di, 1024
-    cmp byte [cs:disk_is_hdd], 1
+    call is_cur_hdd
     jne .adv_ok
     sub di, 512
 .adv_ok:
@@ -2962,7 +2962,7 @@ int21_handler:
     call fd_read_sectors
     pop ax
     jc .fn_4b_notfound
-    add word [exec_seg], 0x40
+    call advance_exec_seg
     call next_fat12_cluster
     jmp .fn_4b_load
 
@@ -5001,7 +5001,7 @@ load_fat_and_root:
     mov byte [cs:fat_root_cached_drv], 0xFF
     mov byte [cs:fat_dirty_mask], 0
     mov word [cs:root_dirty_mask], 0
-    cmp byte [cs:disk_is_hdd], 1
+    call is_cur_hdd
     je .reload_hdd
     mov ax, 1                   ; FAT1: LBA 1..2
     mov cx, 2
@@ -5965,7 +5965,7 @@ next_fat12_cluster:
     push es
     mov dx, FAT_SEG
     mov es, dx
-    cmp byte [cs:disk_is_fat16], 1
+    call is_cur_fat16
     je .fat16
     mov bx, ax
     shr bx, 1
@@ -6097,7 +6097,7 @@ try_exec_com:
     call fd_read_sectors
     pop ax
     jc .not_found
-    add word [exec_seg], 0x40   ; +1024 bytes
+    call advance_exec_seg
     call next_fat12_cluster
     jmp .load_loop
 
@@ -6251,7 +6251,7 @@ try_exec_exe:
     call fd_read_sectors
     pop ax
     jc .not_found
-    add word [exec_seg], 0x40
+    call advance_exec_seg
     call next_fat12_cluster
     jmp .load_loop
 
@@ -6368,7 +6368,7 @@ fd_write_sectors:
     mov di, ax
     mov si, cx
     mov es, dx
-    cmp byte [cs:disk_is_hdd], 1
+    call is_cur_hdd
     je .hdd_loop
 .loop:
     test si, si
@@ -6443,7 +6443,7 @@ mark_root_dirty_idx:
     push ax
     push cx
     push dx
-    cmp byte [cs:disk_is_hdd], 1
+    call is_cur_hdd
     je .hdd
     mov cl, 5                   ; 32 entries per 1024B sector
     jmp .shift
@@ -6472,7 +6472,7 @@ flush_dirty_meta:
     push si
     push di
     ; Flush dirty FAT sectors (FAT1 + FAT2)
-    cmp byte [cs:disk_is_fat16], 1
+    call is_cur_fat16
     jne .fat_loop_init
     call flush_hdd_fat_sec
     jmp .root_start
@@ -6487,7 +6487,7 @@ flush_dirty_meta:
     test [cs:fat_dirty_mask], al
     jz .fat_next
     ; FAT1 sector si
-    cmp byte [cs:disk_is_hdd], 1
+    call is_cur_hdd
     je .fat_hdd
     mov ax, 1
     add ax, si
@@ -6540,7 +6540,7 @@ flush_dirty_meta:
     shl ax, cl
     test [cs:root_dirty_mask], ax
     jz .root_next
-    cmp byte [cs:disk_is_hdd], 1
+    call is_cur_hdd
     je .root_hdd
     mov ax, 5
     add ax, si
@@ -6583,7 +6583,7 @@ flush_dirty_meta:
 sync_fat_and_root:
     ; Mark all root sectors dirty, keep FAT selective if fat_dirty_mask != 0
     mov word [cs:root_dirty_mask], 0x003F
-    cmp byte [cs:disk_is_hdd], 1
+    call is_cur_hdd
     jne .go
     mov word [cs:root_dirty_mask], 0x0FFF
 .go:
@@ -6649,7 +6649,7 @@ set_fat12_cluster:
     push es
     mov bx, FAT_SEG
     mov es, bx
-    cmp byte [cs:disk_is_fat16], 1
+    call is_cur_fat16
     je .fat16
     mov bx, ax
     shr bx, 1
@@ -6837,9 +6837,56 @@ find_free_root_slot:
     ret
 
 ; cl_to_lba_cx: AX = cluster (2..) -> AX = partition-relative LBA, CX = sectors/cluster
+; is_cur_hdd: ZF=1 iff booted from HDD (disk_is_hdd==1) AND cur_drive==0 (A:)
+is_cur_hdd:
+    cmp byte [cs:disk_is_hdd], 1
+    jne .no
+    cmp byte [cs:cur_drive], 0
+    ret
+.no:
+    or ax, ax                   ; clear ZF? no, test non-zero:
+    push ax
+    mov al, 1
+    test al, al
+    pop ax
+    ret
+
+; is_cur_fat16: ZF=1 iff booted from FAT16 HDD AND cur_drive==0 (A:)
+is_cur_fat16:
+    cmp byte [cs:disk_is_fat16], 1
+    jne .no
+    cmp byte [cs:cur_drive], 0
+    ret
+.no:
+    push ax
+    mov al, 1
+    test al, al
+    pop ax
+    ret
+
+; advance_exec_seg: advances exec_seg by 1 cluster (512B*spc on HDD, 1024B on 2HD FDD)
+advance_exec_seg:
+    push ax
+    push cx
+    call is_cur_hdd
+    jne .fdd
+    xor ah, ah
+    mov al, [cs:disk_spc]
+    mov cl, 5
+    shl ax, cl                  ; * 32 paragraphs (512B/sec)
+    add [cs:exec_seg], ax
+    pop cx
+    pop ax
+    ret
+.fdd:
+    add word [cs:exec_seg], 0x40
+    pop cx
+    pop ax
+    ret
+
 cl_to_lba_cx:
     sub ax, 2
-    cmp byte [cs:disk_is_hdd], 1
+    call is_cur_hdd
     je .hdd
     add ax, 11
     mov cx, 1
@@ -6950,7 +6997,7 @@ fd_read_sectors:
     mov di, ax
     mov si, cx
     mov es, dx
-    cmp byte [cs:disk_is_hdd], 1
+    call is_cur_hdd
     je .hdd_loop
 .loop:
     test si, si
@@ -7045,7 +7092,7 @@ load_root_file_tmp:
     call fd_read_sectors
     pop ax
     jc .fail
-    add word [exec_seg], 0x40
+    call advance_exec_seg
     call next_fat12_cluster
     jmp .ld_loop
 .ok:
