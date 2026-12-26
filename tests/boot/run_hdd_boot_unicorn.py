@@ -125,6 +125,34 @@ def main() -> int:
             else:
                 super().__setitem__(key, val)
 
+    # Inject a test file HIGH.TXT at cluster 2050 (> 2MB into the 20MB FAT16 volume)
+    # to prove single-sector FAT16 cache works beyond the old 2KB / 1024-cluster clamp.
+    part_sec, part_head, part_cyl = struct.unpack_from("<BBH", hdd_payload, 512 + 8)
+    part_lba = (part_cyl * heads + part_head) * spt + part_sec
+    part_off = part_lba * sec_sz
+    _, spc, res_sec, nfats, root_ent = struct.unpack_from("<HBHBH", hdd_payload, part_off + 11)
+    spf = struct.unpack_from("<H", hdd_payload, part_off + 22)[0]
+    fat1_off = part_off + res_sec * sec_sz
+    fat2_off = fat1_off + spf * sec_sz
+    root_off = fat1_off + nfats * spf * sec_sz
+    root_secs = (root_ent * 32 + sec_sz - 1) // sec_sz
+    data_off = root_off + root_secs * sec_sz
+    hi_cl = 2050
+    hi_data = b"HIGH-FAT16-OK!\r\n"
+    struct.pack_into("<H", hdd_payload, fat1_off + hi_cl * 2, 0xFFFF)
+    struct.pack_into("<H", hdd_payload, fat2_off + hi_cl * 2, 0xFFFF)
+    hi_off = data_off + (hi_cl - 2) * spc * sec_sz
+    hdd_payload[hi_off : hi_off + len(hi_data)] = hi_data
+    for i in range(192):
+        if hdd_payload[root_off + i * 32] == 0:
+            ent = bytearray(32)
+            ent[0:11] = b"HIGH    TXT"
+            ent[11] = 0x20
+            struct.pack_into("<H", ent, 26, hi_cl)
+            struct.pack_into("<I", ent, 28, len(hi_data))
+            hdd_payload[root_off + i * 32 : root_off + (i + 1) * 32] = ent
+            break
+
     # Attach HDI payload + geometry to IDE primary master (IDEStub contract)
     m.ide.words[1] = cyls
     m.ide.words[3] = heads
@@ -145,7 +173,16 @@ def main() -> int:
     )
     assert ok, f"DIR on HDD failed:\n{text}"
 
-    print(f"PASS: SPEC-0030 IDE .hdi boot (C={cyls} H={heads} S={spt}) + m26dos + DIR succeeded!")
+    send_text(m, bios_harness, "type high.txt\r")
+    text, _, ok = run_until(
+        m,
+        bios_harness,
+        lambda t: "HIGH-FAT16-OK!" in t and t.count(PROMPT) >= 3,
+        20_000_000,
+    )
+    assert ok, f"TYPE high.txt (cluster 2050 > 2MB) on FAT16 HDD failed:\n{text}"
+
+    print(f"PASS: SPEC-0030 IDE .hdi boot (C={cyls} H={heads} S={spt}) + DIR + FAT16 cluster 2050 succeeded!")
     return 0
 
 

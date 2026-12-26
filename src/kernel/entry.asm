@@ -4720,11 +4720,9 @@ load_fat_and_root:
     jc .err
     jmp .cached
 .reload_hdd:
-    mov ax, [cs:disk_fat_lba]
-    mov cx, [cs:disk_fat_secs]
-    mov dx, FAT_SEG
-    call fd_read_sectors
-    jc .err
+    ; FAT16 uses FAT_SEG as a 512B single-sector on-demand cache (SPEC-0030 Stage 2)
+    mov word [cs:hdd_fat_cached_sec], 0xFFFF
+    mov byte [cs:hdd_fat_sec_dirty], 0
     mov ax, [cs:disk_root_lba]
     mov cx, [cs:disk_root_secs]
     mov dx, ROOT_SEG
@@ -4888,11 +4886,20 @@ next_fat12_cluster:
     jmp .out
 .fat16:
     mov bx, ax
+    mov cl, 8
+    shr bx, cl                  ; FAT16 sector offset (256 entries per 512B sector)
+    call load_hdd_fat_sec
+    jc .f16_err
+    mov bx, ax
+    and bx, 0x00FF
     shl bx, 1
     mov dx, [es:bx]
     cmp dx, 0xFFF8
     jb .out
     mov dx, 0x0FF8              ; normalize FAT16 EOC for existing callers
+    jmp .out
+.f16_err:
+    mov dx, 0x0FF8
 .out:
     mov ax, dx
     pop es
@@ -5370,6 +5377,11 @@ flush_dirty_meta:
     push si
     push di
     ; Flush dirty FAT sectors (FAT1 + FAT2)
+    cmp byte [cs:disk_is_fat16], 1
+    jne .fat_loop_init
+    call flush_hdd_fat_sec
+    jmp .root_start
+.fat_loop_init:
     xor si, si                  ; sector index 0..7
 .fat_loop:
     cmp si, 8
@@ -5484,6 +5496,56 @@ sync_fat_and_root:
     clc
     ret
 
+; flush_hdd_fat_sec: writes cached 512B FAT16 sector in FAT_SEG to FAT1 & FAT2 if dirty
+flush_hdd_fat_sec:
+    cmp byte [cs:hdd_fat_sec_dirty], 0
+    je .done
+    cmp word [cs:hdd_fat_cached_sec], 0xFFFF
+    je .done
+    push ax
+    push cx
+    push dx
+    mov ax, [cs:disk_fat_lba]
+    add ax, [cs:hdd_fat_cached_sec]
+    mov cx, 1
+    mov dx, FAT_SEG
+    call fd_write_sectors
+    mov ax, [cs:disk_fat2_lba]
+    add ax, [cs:hdd_fat_cached_sec]
+    mov cx, 1
+    mov dx, FAT_SEG
+    call fd_write_sectors
+    mov byte [cs:hdd_fat_sec_dirty], 0
+    pop dx
+    pop cx
+    pop ax
+.done:
+    clc
+    ret
+
+; load_hdd_fat_sec: BX = FAT16 sector index -> loads 512B sector into FAT_SEG:0000
+load_hdd_fat_sec:
+    cmp bx, [cs:hdd_fat_cached_sec]
+    je .hit
+    call flush_hdd_fat_sec
+    push ax
+    push cx
+    push dx
+    mov ax, [cs:disk_fat_lba]
+    add ax, bx
+    mov cx, 1
+    mov dx, FAT_SEG
+    call fd_read_sectors
+    pop dx
+    pop cx
+    pop ax
+    jc .err
+    mov [cs:hdd_fat_cached_sec], bx
+.hit:
+    clc
+.err:
+    ret
+
 ; set_fat12_cluster: AX=cluster, DX=value (handles FAT16 when disk_is_fat16=1)
 set_fat12_cluster:
     push bx
@@ -5534,21 +5596,15 @@ set_fat12_cluster:
     mov dx, 0xFFFF
 .f16_store:
     mov bx, ax
+    mov cl, 8
+    shr bx, cl
+    call load_hdd_fat_sec
+    jc .done
+    mov bx, ax
+    and bx, 0x00FF
     shl bx, 1
     mov [es:bx], dx
-    ; Mark FAT16 sector containing byte offset BX dirty (512B/sector)
-    push ax
-    mov ax, bx
-    mov cl, 9
-    shr ax, cl
-    cmp ax, 8
-    jae .f16_skip_mask
-    mov cl, al
-    mov al, 1
-    shl al, cl
-    or [cs:fat_dirty_mask], al
-.f16_skip_mask:
-    pop ax
+    mov byte [cs:hdd_fat_sec_dirty], 1
 .done:
     pop es
     pop dx
@@ -5562,7 +5618,7 @@ alloc_free_cluster:
     push dx
     mov cx, 2
 .loop:
-    cmp cx, 1223
+    cmp cx, [cs:disk_max_cl]
     jae .full
     mov ax, cx
     call next_fat12_cluster
@@ -5744,15 +5800,34 @@ init_hdd_bpb:
     mov [cs:disk_root_secs], ax
     add ax, [cs:disk_root_lba]
     mov [cs:disk_data_lba], ax
-    ; Clamp buffered FAT/root sector counts to fit FAT_SEG (2KB) and ROOT_SEG (6KB)
-    cmp word [cs:disk_fat_secs], 4
-    jbe .fat_ok
-    mov word [cs:disk_fat_secs], 4
-.fat_ok:
+    ; Clamp buffered root dir sector count to fit ROOT_SEG (6KB = 12 x 512B sectors)
+    ; FAT16 uses a 512B single-sector cache in FAT_SEG (no 2KB cluster limit!)
     cmp word [cs:disk_root_secs], 12
     jbe .root_ok
     mov word [cs:disk_root_secs], 12
 .root_ok:
+    mov word [cs:hdd_fat_cached_sec], 0xFFFF
+    mov byte [cs:hdd_fat_sec_dirty], 0
+    ; Compute disk_max_cl from BPB total_sectors16 (or capped at 0xFFF0)
+    mov ax, [es:0x13]           ; total_sectors16
+    test ax, ax
+    jnz .have_tot
+    mov ax, 0xFFF0
+.have_tot:
+    sub ax, [cs:disk_data_lba]
+    jbe .max_default
+    xor dx, dx
+    xor ch, ch
+    mov cl, [cs:disk_spc]
+    test cx, cx
+    jz .max_default
+    div cx
+    add ax, 2
+    mov [cs:disk_max_cl], ax
+    jmp .max_done
+.max_default:
+    mov word [cs:disk_max_cl], 4096
+.max_done:
     mov byte [cs:disk_is_fat16], 0
     cmp word [es:0x16], 12
     jbe .pop_done
@@ -6830,7 +6905,10 @@ disk_fat2_lba:  dw 3
 disk_fat_secs:  dw 2
 disk_root_lba:  dw 5
 disk_root_secs: dw 6
-disk_data_lba:  dw 11
+disk_data_lba:      dw 11
+disk_max_cl:        dw 1223
+hdd_fat_cached_sec: dw 0xFFFF
+hdd_fat_sec_dirty:  db 0
 ftab:        times 48 db 0    ; 4 slots * 12 bytes
 
 cmd_buf:     times CMD_MAX db 0

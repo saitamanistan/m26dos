@@ -1,6 +1,6 @@
 # SPEC-0030: PC-98 IDE HDD (`.hdi`) IPL & カーネル起動
 
-- Status: Implemented (Stage 1 — boot + `DIR` + FAT16 `<= 1024` clusters verified)
+- Status: Implemented (Stage 2 — full FAT16 single-sector cache in `FAT_SEG`, `<= 32 MB`)
 - Unit: `boot/hd-ipl`
 - Paired test: `tests/boot/run_hdd_boot_unicorn.py`
 
@@ -30,7 +30,8 @@ NEC PC-98 互換環境（`pc98-clean-bios`）の IDE HDD イメージ（`.hdi`, 
 ## 4. カーネル側契約 (`src/kernel/entry.asm`)
 
 - 起動時に `boot_dev == 0x80` かつ `BX == 0x4844` の場合、HDD モード（`disk_is_hdd = 1`, `disk_part_lba = CX:DX`）を有効化する。
-- BPB から `disk_bps`（512）、`disk_spc`、`disk_fat_lba`、`disk_fat_secs`、`disk_root_lba`、`disk_root_secs`、`disk_data_lba`、`disk_is_fat16` を初期化し、`INT 1Bh AL=00h AH=06h/05h`（LBA 形式）でセクタ I/O を行う。
+- BPB から `disk_bps`（512）、`disk_spc`、`disk_fat_lba`、`disk_fat_secs`、`disk_root_lba`、`disk_root_secs`、`disk_data_lba`、`disk_is_fat16`、`disk_max_cl` を初期化し、`INT 1Bh AL=00h AH=06h/05h`（LBA 形式）でセクタ I/O を行う。
+- FAT16 時は `FAT_SEG`（`9800:0000`）を **512 B 単一セクタ FAT16 キャッシュ**として使用し（`hdd_fat_cached_sec` / `hdd_fat_sec_dirty`）、1,024 クラスタ（1 MB）を超えるクラスタ番号（最大 32 MB / 16-bit LBA 範囲）へアクセス可能にする。
 - FDD 2HD ブート（`boot_dev != 0x80`）の既存動作は一切変更しない。
 
 ## 5. `UNVERIFIED`
