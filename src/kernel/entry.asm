@@ -667,6 +667,7 @@ int21_handler:
 
 .fn40_have_cl:
     ; Read existing cluster into TMP_SEG (safe for partial writes)
+    mov word [tmp_cache_cl], 0
     push ax
     push cx
     sub ax, 2
@@ -2298,10 +2299,7 @@ int21_handler:
     test cx, cx
     jz .fn3f_done
 
-    call load_fat_and_root
-    jc .fn3f_bad
-
-    ; Loop reading chunks from curr_cluster
+    ; Loop reading chunks from curr_cluster (single-cluster TMP_SEG cache!)
 .fn3f_loop:
     test cx, cx
     jz .fn3f_done
@@ -2311,6 +2309,8 @@ int21_handler:
     cmp ax, 0x0FF8
     jae .fn3f_done
 
+    cmp ax, [tmp_cache_cl]
+    je .fn3f_cached
     push ax
     push cx
     sub ax, 2
@@ -2321,6 +2321,8 @@ int21_handler:
     pop cx
     pop ax
     jc .fn3f_done
+    mov [tmp_cache_cl], ax
+.fn3f_cached:
 
     ; offset within cluster = pos_lo & 1023
     mov bx, [si + 8]
@@ -2353,6 +2355,8 @@ int21_handler:
     ; If pos_lo hit cluster boundary, advance curr_cluster
     test word [si + 8], 0x03FF
     jnz .fn3f_loop
+    call load_fat_and_root
+    jc .fn3f_done
     call next_fat12_cluster
     mov [si + 4], ax
     jmp .fn3f_loop
@@ -3381,6 +3385,7 @@ next_fat12_cluster:
     ret
 
 do_type:
+    mov word [tmp_cache_cl], 0
     mov si, [arg_ptr]
     mov di, ext_empty
     call parse_sfn_name
@@ -3626,6 +3631,7 @@ try_exec_exe:
 
 ; fd_write_sectors: AX=LBA, CX=count, DX=src_seg (2HD: spt=8, heads=2, N=3, 1024B)
 fd_write_sectors:
+    mov word [tmp_cache_cl], 0
     push bx
     push dx
     push si
@@ -3915,6 +3921,7 @@ fd_read_sectors:
 ; load_root_file_tmp: SI = ASCIIZ name, DI = default ext
 ; Loads up to 4096 bytes into TMP_SEG:0000; returns CF=0, CX=bytes_loaded or CF=1.
 load_root_file_tmp:
+    mov word [tmp_cache_cl], 0
     call parse_sfn_name
     call load_fat_and_root
     jc .fail
@@ -4848,6 +4855,7 @@ new_raw_buf: times 64 db 0
 wr_attr:     db 0
 tab_pfx:     times 12 db 0
 read_total:  dw 0
+tmp_cache_cl: dw 0
 ftab:        times 48 db 0    ; 4 slots * 12 bytes
 
 cmd_buf:     times CMD_MAX db 0
