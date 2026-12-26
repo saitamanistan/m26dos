@@ -227,9 +227,9 @@ def main():
             print("FAIL: AH=40h stdout output missing")
             return 1
 
-        buf = bytes(machine.uc.mem_read(0x00600 + 0x0200, 13))
+        buf = bytes(machine.uc.mem_read(0x00800 + 0x0200, 13))
         del_cf, reopen_cf, magic = struct.unpack(
-            "<BBH", machine.uc.mem_read(0x00600 + 0x0210, 4)
+            "<BBH", machine.uc.mem_read(0x00800 + 0x0210, 4)
         )
         if magic != 0xD00D:
             print(f"FAIL: WRTEST magic={magic:#06x} (expected 0xD00D)")

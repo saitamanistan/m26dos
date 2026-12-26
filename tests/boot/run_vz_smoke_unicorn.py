@@ -100,12 +100,20 @@ def main() -> int:
     text, _, ok = run_until(
         machine,
         bios_harness,
-        lambda t: "KERNEL  .SYS" in t and "<End of Dir>" in t,
+        lambda t: (
+            "File  Drive  Mask" in t
+            and "KERNEL  .SYS" in t
+            and "<End of Dir>" in t
+            and "bytes free" in t
+        ),
         limit=15_000_000,
     )
-    assert ok, f"VZ filer UI did not open:\n{text}"
+    assert ok, f"VZ filer UI did not open cleanly:\n{text}"
+    raw_ch = bytes(machine.uc.mem_read(0xA0000, 4000))
+    bang_cnt = sum(1 for i in range(2000) if raw_ch[i * 2] == 0x21)
+    assert bang_cnt == 0, f"TVRAM corruption detected: {bang_cnt} '!' (0x21) chars"
     assert "Illegal mode!" not in text
-    print("PASS: VZ.COM 1.60 filer UI opened (KERNEL  .SYS + <End of Dir>)")
+    print("PASS: VZ.COM 1.60 filer UI clean (menu + KERNEL  .SYS + <End of Dir> + bytes free, 0 TVRAM corruptions)")
     return 0
 
 

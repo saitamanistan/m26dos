@@ -175,7 +175,7 @@ def main():
             print("FAIL: XMSOFF did not return")
             return 1
 
-        al, _, magic = struct.unpack("<BBH", machine.uc.mem_read(0x00600 + 0x0180, 4))
+        al, _, magic = struct.unpack("<BBH", machine.uc.mem_read(0x00800 + 0x0180, 4))
         if magic != 0xCAFE:
             print(f"FAIL: XMSOFF magic={magic:#06x}")
             return 1

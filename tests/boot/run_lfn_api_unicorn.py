@@ -261,7 +261,7 @@ def main():
         assert ok, "LFNCHK did not return"
 
         bx, cx, dx, magic = struct.unpack(
-            "<HHHH", machine.uc.mem_read(0x00600 + 0x0190, 8)
+            "<HHHH", machine.uc.mem_read(0x00800 + 0x0190, 8)
         )
         if magic != 0xD00D:
             print(f"FAIL: LFNCHK magic={magic:#06x} (expected 0xD00D)")

@@ -15,7 +15,7 @@ ATTR_WHITE  equ 0x00E1
 FAT_SEG     equ 0x9800
 ROOT_SEG    equ 0x9880
 TMP_SEG     equ 0x9A00
-PSP_SEG     equ 0x0060
+PSP_SEG     equ 0x0080
 CMD_MAX     equ 76
 HIST_COUNT  equ 8
 HIST_STRIDE equ 80
@@ -62,6 +62,11 @@ kernel_body:
     mov word [es:0xDC * 4], intdc_handler
     mov [es:0xDC * 4 + 2], cs
 
+    ; Initialize PC-98 DOS CON work area (0000:0711h..071Ch) safely below PSP_SEG=0080h
+    mov byte [es:0x0711], 0x00  ; function key line hidden
+    mov byte [es:0x0712], 0x18  ; 25 rows - 1 (24)
+    mov byte [es:0x071C], 0xE1  ; default white text attribute
+
     push cs
     pop es
     sti
@@ -88,12 +93,12 @@ kernel_body:
     mov ah, 0x09
     int 0x21
 
-    ; Print free conventional memory in KB: (kern_ss - 0x0060) / 64
+    ; Print free conventional memory in KB: (kern_ss - PSP_SEG) / 64
     mov dx, msg_free_pre
     mov ah, 0x09
     int 0x21
     mov ax, [kern_ss]
-    sub ax, 0x0060
+    sub ax, PSP_SEG
     mov cl, 6
     shr ax, cl
     xor dx, dx
@@ -5249,7 +5254,7 @@ ff_tmp_time: dw 0
 ff_tmp_date: dw 0
 ff_tmp_size: dd 0
 ff_name_buf: times 16 db 0
-mcb_next_seg:  dw 0x1060        ; right above PSP_SEG (0060h) + 64 KiB
+mcb_next_seg:  dw PSP_SEG + 0x1000 ; right above PSP_SEG + 64 KiB
 mcb_limit_seg: dw 0x9800        ; right below FAT_SEG (9800h)
 cfg_xms:     db 1
 cfg_ems:     db 1

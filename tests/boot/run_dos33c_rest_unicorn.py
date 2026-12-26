@@ -208,7 +208,7 @@ def main():
         )
         assert ok, "CHK33C did not return"
 
-        raw = machine.uc.mem_read(0x00600 + 0x0200, 14)
+        raw = machine.uc.mem_read(0x00800 + 0x0200, 14)
         (
             spc, media_b, bad_d, ok_d, bad_t, ok_t,
             mkdir_cf, chdir_cf, rmdir_cf, creat1_cf, creat2_cf, dup_cf, magic,

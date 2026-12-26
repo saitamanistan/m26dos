@@ -67,7 +67,7 @@ def build_probe_com() -> bytes:
     #   +0x10: AH=4202h AX (LSEEK END size)
     #   +0x12: AH=4200h AX (LSEEK SET 5)
     #   +0x14: AH=4400h DX (CON handle 1 -> bit 7 set)
-    #   +0x16: AH=62h BX (PSP seg == 0x0060)
+    #   +0x16: AH=62h BX (PSP seg == 0x0080)
     #   +0x18: AH=5800h AX (alloc strategy after setting 2)
     #   +0x1A: AH=68h CF (0=ok)
     #   +0x1C: AH=59h AX (ext error after bad handle)
@@ -247,7 +247,7 @@ def main():
         )
         assert ok, "I21CHK did not return to prompt"
 
-        raw = machine.uc.mem_read(0x00600 + 0x0200, 32)
+        raw = machine.uc.mem_read(0x00800 + 0x0200, 32)
         (
             drives,
             verify,
@@ -281,7 +281,7 @@ def main():
             ("lseek_end(4202h)", seek_end == 17, str(seek_end)),
             ("lseek_set(4200h)", seek_set == 5, str(seek_set)),
             ("ioctl_con(4400h)", (ioctl_dx & 0x80) != 0, f"{ioctl_dx:#06x}"),
-            ("psp(62h)", psp == 0x0060, f"{psp:#06x}"),
+            ("psp(62h)", psp == 0x0080, f"{psp:#06x}"),
             ("alloc_strat(58h)", strat == 2, str(strat)),
             ("commit_cf(68h)", commit_cf == 0, str(commit_cf)),
             ("ext_err(59h)", ext_err == 6, str(ext_err)),

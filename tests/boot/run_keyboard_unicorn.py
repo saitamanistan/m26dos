@@ -205,7 +205,7 @@ def main():
         )
         assert ok, "KBDCHK did not return to prompt"
 
-        raw = machine.uc.mem_read(0x00600 + 0x0200, 10)
+        raw = machine.uc.mem_read(0x00800 + 0x0200, 10)
         st0b, zf06, c07, c01, act, b0, b1, b2, magic = struct.unpack("<BBBBBBBBH", raw)
         checks = [
             ("magic", magic == 0xD00D, f"{magic:#06x}"),

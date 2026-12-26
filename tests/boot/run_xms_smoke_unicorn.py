@@ -183,7 +183,7 @@ def main():
             return 1
 
         # Result block lives at 0060:0180 (physical 0x00780)
-        res = machine.uc.mem_read(0x00600 + 0x0180, 12)
+        res = machine.uc.mem_read(0x00800 + 0x0180, 12)
         entry_off, entry_seg, free_kb, hma_ax, hma_bl, _, magic = struct.unpack(
             "<HHHHBBH", res
         )

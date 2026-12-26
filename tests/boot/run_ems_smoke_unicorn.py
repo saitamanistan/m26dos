@@ -225,11 +225,11 @@ def main() -> int:
         _, _, ok = run_until(
             m,
             bios_harness,
-            lambda t: t.count(PROMPT) >= 2 and struct.unpack("<H", m.uc.mem_read(0x81A, 2))[0] == 0xD00D,
+            lambda t: t.count(PROMPT) >= 2 and struct.unpack("<H", m.uc.mem_read(0xA1A, 2))[0] == 0xD00D,
             15_000_000,
         )
         assert ok, "EMSCHK did not complete"
-        r = bytes(m.uc.mem_read(0x800, 0x1C))
+        r = bytes(m.uc.mem_read(0xA00, 0x1C))
         sig = r[0:8]
         st40, st46, ver = r[8], r[9], r[10]
         frame, free0, total, handle = struct.unpack_from("<HHHH", r, 12)

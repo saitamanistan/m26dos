@@ -194,9 +194,9 @@ def main():
         )
         assert ok, "JPTEST did not return"
 
-        buf = bytes(machine.uc.mem_read(0x00600 + 0x0200, 11))
+        buf = bytes(machine.uc.mem_read(0x00800 + 0x0200, 11))
         del_cf, _, magic = struct.unpack(
-            "<BBH", machine.uc.mem_read(0x00600 + 0x0210, 4)
+            "<BBH", machine.uc.mem_read(0x00800 + 0x0210, 4)
         )
         if magic != 0xD00D:
             print(f"FAIL: JPTEST magic={magic:#06x} (expected 0xD00D)")
