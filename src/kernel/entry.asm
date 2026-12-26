@@ -119,6 +119,7 @@ shell_loop:
     push cs
     pop es
     sti
+    call init_hw_cursor
 
     mov dx, msg_prompt
     mov ah, 0x09
@@ -3052,11 +3053,21 @@ clear_screen:
 
     mov byte [cur_row], 0
     mov byte [cur_col], 0
+    call init_hw_cursor
     call update_hw_cursor
 
     pop es
     pop di
     pop cx
+    pop ax
+    ret
+
+init_hw_cursor:
+    push ax
+    mov ax, 0x1000              ; PC-98 INT 18h: cursor blink ON
+    int 0x18
+    mov ah, 0x11                ; PC-98 INT 18h: cursor display ON
+    int 0x18
     pop ax
     ret
 
