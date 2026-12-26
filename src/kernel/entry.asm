@@ -1133,19 +1133,95 @@ int21_handler:
     iret
 
 .fn_2a:
-    ; Get Date (deterministic placeholder until INT 1Ah RTC wiring)
+    ; Get Date via PC-98 INT 1Ch AH=00h (uPD4990A RTC, SPEC-0031)
+    push bx
+    push bp
+    push es
+    sub sp, 6
+    mov bx, sp
+    push ss
+    pop es
+    xor ah, ah
+    int 0x1C                    ; ES:BX -> [yr_bcd, (mon<<4)|dow, day_bcd, hr, min, sec]
+    mov bp, sp
+    mov al, [ss:bp + 1]         ; (month << 4) | weekday
+    mov ah, al
+    mov cl, 4
+    shr ah, cl                  ; month (1..12)
+    mov dl, [ss:bp + 2]         ; day BCD
+    test ah, ah
+    jz .fn2a_fallback
+    test dl, dl
+    jz .fn2a_fallback
+    ; Valid RTC reading
+    push ax                     ; AH=month, AL=raw(mon|dow)
+    mov al, dl
+    call bcd_to_bin
+    mov dl, al                  ; DL = day (1..31)
+    mov al, [ss:bp + 0]         ; year BCD (00..99)
+    call bcd_to_bin
+    xor ah, ah
+    cmp al, 80
+    jae .fn2a_19xx
+    add ax, 2000
+    jmp .fn2a_yr_ok
+.fn2a_19xx:
+    add ax, 1900
+.fn2a_yr_ok:
+    mov cx, ax                  ; CX = year
+    pop ax
+    mov dh, ah                  ; DH = month
+    and al, 0x0F                ; AL = weekday (0=Sun..6=Sat)
+    jmp .fn2a_out
+.fn2a_fallback:
     mov cx, 2026
     mov dh, 12
     mov dl, 26
     mov al, 6                   ; Saturday
+.fn2a_out:
+    add sp, 6
+    pop es
+    pop bp
+    pop bx
     iret
 
 .fn_2c:
-    ; Get Time (deterministic placeholder until INT 1Ah RTC wiring)
+    ; Get Time via PC-98 INT 1Ch AH=00h (uPD4990A RTC, SPEC-0031)
+    push bx
+    push bp
+    push es
+    sub sp, 6
+    mov bx, sp
+    push ss
+    pop es
+    xor ah, ah
+    int 0x1C
+    mov bp, sp
+    mov al, [ss:bp + 1]         ; (month << 4) | dow
+    or al, [ss:bp + 2]          ; day
+    test al, al
+    jz .fn2c_fallback
+    mov al, [ss:bp + 3]         ; hour BCD
+    call bcd_to_bin
+    mov ch, al
+    mov al, [ss:bp + 4]         ; minute BCD
+    call bcd_to_bin
+    mov cl, al
+    mov al, [ss:bp + 5]         ; second BCD
+    call bcd_to_bin
+    mov dh, al
+    xor dl, dl                  ; hundredths = 0
+    jmp .fn2c_out
+.fn2c_fallback:
     mov ch, 12
     mov cl, 0
     mov dh, 0
     mov dl, 0
+.fn2c_out:
+    add sp, 6
+    pop es
+    pop bp
+    pop bx
     iret
 
 .fn_2e:
@@ -4818,6 +4894,25 @@ parse_sfn_name:
 
 ; find_root_entry: matches sfn_buf against ROOT_SEG.
 ; Returns CF=0, AX=first_cluster, DX=size_lo (16-bit) or CF=1 if not found.
+; bcd_to_bin: AL = packed BCD -> AL = binary (preserves other regs)
+bcd_to_bin:
+    push bx
+    push cx
+    mov ah, al
+    and al, 0x0F
+    mov cl, 4
+    shr ah, cl
+    mov bh, ah
+    shl ah, 1
+    shl ah, 1
+    add ah, bh                  ; AH = tens * 5
+    shl ah, 1                   ; AH = tens * 10
+    add al, ah
+    xor ah, ah
+    pop cx
+    pop bx
+    ret
+
 find_root_entry:
     push bx
     push cx
