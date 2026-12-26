@@ -243,12 +243,22 @@ int21_handler:
     je .fn_30
     cmp ah, 0x35
     je .fn_35
+    cmp ah, 0x37
+    je .fn_37
     cmp ah, 0x3D
     je .fn_3d
     cmp ah, 0x3E
     je .fn_3e
     cmp ah, 0x3F
     je .fn_3f
+    cmp ah, 0x47
+    je .fn_47
+    cmp ah, 0x48
+    je .fn_48
+    cmp ah, 0x49
+    je .fn_49
+    cmp ah, 0x4A
+    je .fn_4a
     cmp ah, 0x4C
     je int21_exit_common
     cmp ah, 0x4D
@@ -356,6 +366,76 @@ int21_handler:
     les bx, [ds:bx]
     pop ds
     pop ax
+    iret
+
+.fn_37:
+    ; Get/Set switch character (AL=00h -> DL='/', AL=00h)
+    cmp al, 0x00
+    jne .fn_37_err
+    mov dl, '/'
+    xor al, al
+    call iret_clr_cf
+    iret
+.fn_37_err:
+    mov al, 0xFF
+    iret
+
+.fn_47:
+    ; Get Current Directory: DL=drive, DS:SI=64B buffer -> root "" (NUL byte)
+    mov byte [si], 0
+    xor ax, ax
+    call iret_clr_cf
+    iret
+
+.fn_48:
+    ; Allocate memory block (minimal Phase 3.10 bump allocator): BX=paragraphs
+    ; Returns AX=seg or CF=1, AX=0008h, BX=largest free
+    push cx
+    mov ax, [cs:mcb_next_seg]
+    mov cx, ax
+    add cx, bx
+    cmp cx, [cs:mcb_limit_seg]
+    ja .fn_48_oom
+    mov [cs:mcb_next_seg], cx
+    pop cx
+    call iret_clr_cf
+    iret
+.fn_48_oom:
+    mov bx, [cs:mcb_limit_seg]
+    sub bx, [cs:mcb_next_seg]
+    mov ax, 0x0008              ; insufficient memory
+    pop cx
+    call iret_set_cf
+    iret
+
+.fn_49:
+    ; Free memory block (minimal: accept and return CF=0)
+    xor ax, ax
+    call iret_clr_cf
+    iret
+
+.fn_4a:
+    ; Resize memory block: ES=block seg, BX=new size in paragraphs
+    ; Update bump watermark if resizing the main PSP block (0060h).
+    push ax
+    mov ax, es
+    cmp ax, PSP_SEG
+    jne .fn_4a_ok
+    add ax, bx
+    cmp ax, [cs:mcb_limit_seg]
+    ja .fn_4a_oom
+    mov [cs:mcb_next_seg], ax
+.fn_4a_ok:
+    pop ax
+    call iret_clr_cf
+    iret
+.fn_4a_oom:
+    mov bx, [cs:mcb_limit_seg]
+    mov ax, es
+    sub bx, ax
+    pop ax
+    mov ax, 0x0008
+    call iret_set_cf
     iret
 
 .fn_3d:
@@ -1906,6 +1986,8 @@ prefix_eq:
     ret
 
 boot_dev:    db 0
+mcb_next_seg:  dw 0x1060        ; right above PSP_SEG (0060h) + 64 KiB
+mcb_limit_seg: dw 0x9800        ; right below FAT_SEG (9800h)
 cfg_xms:     db 1
 cfg_ems:     db 1
 cfg_files:   db 20
