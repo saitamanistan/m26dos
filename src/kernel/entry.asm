@@ -117,6 +117,15 @@ kernel_body:
     ; Execute AUTOEXEC.BAT if present before interactive prompt
     call process_autoexec_bat
 
+    ; If CONFIG.SYS specified SHELL=COMMAND.COM, launch standalone COMMAND.COM
+    cmp byte [cfg_shell_com], 1
+    jne shell_loop
+    mov si, fname_command_com
+    mov di, cmd_buf
+    mov cx, 8
+    rep movsb
+    call exec_command
+
 ; Interactive shell loop (re-entered by INT 20h / INT 21h AH=4Ch)
 shell_loop:
     push cs
@@ -6151,6 +6160,9 @@ process_config_sys:
     mov di, str_ems_on
     call prefix_eq
     jnc .set_ems_on
+    mov di, str_shell_cmd
+    call prefix_eq
+    jnc .set_shell_com
     jmp .next_line
 
 .set_xms_off:
@@ -6164,6 +6176,9 @@ process_config_sys:
     jmp .next_line
 .set_ems_on:
     mov byte [cfg_ems], 1
+    jmp .next_line
+.set_shell_com:
+    mov byte [cfg_shell_com], 1
     jmp .next_line
 .done:
     ret
@@ -6797,6 +6812,9 @@ str_xms_off: db "XMS=OFF", 0
 str_xms_on:  db "XMS=ON", 0
 str_ems_off: db "EMS=OFF", 0
 str_ems_on:  db "EMS=ON", 0
+str_shell_cmd: db "SHELL=COMMAND.COM", 0
+fname_command_com: db "COMMAND", 0
+cfg_shell_com: db 0
 str_rem:     db "REM", 0
 str_echo_off: db "ECHO OFF", 0
 bat_line_buf: times CMD_MAX db 0

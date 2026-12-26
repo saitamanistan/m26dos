@@ -64,9 +64,11 @@ def main() -> int:
 
     hd_ipl_bin = build_dir / "hd_ipl.bin"
     kernel_bin = build_dir / "KERNEL.SYS"
+    cmd_bin = build_dir / "COMMAND.COM"
 
     run_nasm(ROOT / "src" / "boot" / "hd_ipl.asm", hd_ipl_bin)
     run_nasm(ROOT / "src" / "kernel" / "entry.asm", kernel_bin)
+    run_nasm(ROOT / "src" / "shell" / "command.asm", cmd_bin)
 
     subprocess.run(
         [
@@ -93,9 +95,13 @@ def main() -> int:
     hdi_data[hdr_size : hdr_size + 512] = ipl
     out_hdi.write_bytes(hdi_data)
 
-    # Inject KERNEL.SYS and optional files
+    # Inject KERNEL.SYS, COMMAND.COM, and optional files
     subprocess.run(
         [sys.executable, args.pc98_disk, "put", str(out_hdi), str(kernel_bin), "/KERNEL.SYS"],
+        check=True,
+    )
+    subprocess.run(
+        [sys.executable, args.pc98_disk, "put", str(out_hdi), str(cmd_bin), "/COMMAND.COM"],
         check=True,
     )
     for extra in args.add_file:

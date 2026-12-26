@@ -70,9 +70,11 @@ def main() -> int:
 
     ipl_bin = build_dir / "ipl.bin"
     kernel_bin = build_dir / "KERNEL.SYS"
+    cmd_bin = build_dir / "COMMAND.COM"
 
     run_nasm(ROOT / "src" / "boot" / "ipl.asm", ipl_bin)
     run_nasm(ROOT / "src" / "kernel" / "entry.asm", kernel_bin)
+    run_nasm(ROOT / "src" / "shell" / "command.asm", cmd_bin)
 
     # Create formatted blank 2HD FAT12 image via pc98-disk
     subprocess.run(
@@ -95,7 +97,7 @@ def main() -> int:
     img[0:1024] = merge_bpb(img[0:1024], ipl)
     out_img.write_bytes(img)
 
-    # Inject KERNEL.SYS into root directory
+    # Inject KERNEL.SYS and COMMAND.COM into root directory
     subprocess.run(
         [
             sys.executable,
@@ -104,6 +106,17 @@ def main() -> int:
             str(out_img),
             str(kernel_bin),
             "/KERNEL.SYS",
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            args.pc98_disk,
+            "put",
+            str(out_img),
+            str(cmd_bin),
+            "/COMMAND.COM",
         ],
         check=True,
     )
