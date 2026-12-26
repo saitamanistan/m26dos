@@ -37,6 +37,7 @@ BOOT_TESTS = [
     "tests/boot/run_dos33c_rest_unicorn.py",
     "tests/boot/run_jp_filename_unicorn.py",
     "tests/boot/run_keyboard_unicorn.py",
+    "tests/boot/run_exec_contract_unicorn.py",
 ]
 
 APP_TESTS = [

@@ -4088,13 +4088,17 @@ try_exec_com:
     call find_root_entry
     jc .not_found
 
-    ; Load cluster chain into PSP_SEG+0x10 (0060:0100 == 0070:0000)
+    ; Load cluster chain into PSP_SEG+0x10 with upper-bound check
     mov word [exec_seg], PSP_SEG + 0x10
 .load_loop:
     cmp ax, 2
     jb .loaded
     cmp ax, 0x0FF8
     jae .loaded
+    mov bx, [exec_seg]
+    add bx, 0x40
+    cmp bx, [mcb_limit_seg]
+    ja .not_found
     push ax
     sub ax, 2
     add ax, 11
@@ -4108,7 +4112,20 @@ try_exec_com:
     jmp .load_loop
 
 .loaded:
-    ; Write real 16-byte MCB header at PSP_SEG-1 (005F:0000)
+    ; MS-DOS compatibility: auto-dispatch MZ/ZM header inside a .COM file
+    push es
+    mov ax, PSP_SEG + 0x10
+    mov es, ax
+    mov ax, [es:0x00]
+    pop es
+    cmp ax, 0x5A4D
+    je try_exec_exe.loaded
+    cmp ax, 0x4D5A
+    je try_exec_exe.loaded
+
+    ; Reset process state (DTA, ftab, MCB watermark) and build PSP + cmdline tail
+    call reset_proc_state
+    mov word [mcb_next_seg], PSP_SEG + 0x1000
     push es
     mov ax, PSP_SEG - 1
     mov es, ax
@@ -4129,10 +4146,10 @@ try_exec_com:
     mov ax, [mcb_limit_seg]
     mov [es:0x02], ax           ; top of free conventional memory
     mov word [es:0x16], PSP_SEG ; parent PSP (self, never 0000h)
-    mov word [es:0x80], 0x0D00  ; len=0, CR
+    call copy_psp_cmdline
     pop es
 
-    ; Transfer control to .COM at 0060:0100 with CS=DS=ES=SS=0060h, SP=FFFEh
+    ; Transfer control to .COM at PSP_SEG:0100 with CS=DS=ES=SS=PSP_SEG, SP=FFFEh
     cli
     mov ax, PSP_SEG
     mov ds, ax
@@ -4149,6 +4166,61 @@ try_exec_com:
 
 .not_found:
     stc
+    ret
+
+; reset_proc_state: clears open handle table (ftab) and resets DTA to PSP_SEG:0080h.
+reset_proc_state:
+    push ax
+    push cx
+    push di
+    push es
+    push cs
+    pop es
+    mov di, ftab
+    mov cx, 48
+    xor al, al
+    rep stosb
+    mov word [tmp_cache_cl], 0
+    mov word [dta_seg], PSP_SEG
+    mov word [dta_off], 0x0080
+    pop es
+    pop di
+    pop cx
+    pop ax
+    ret
+
+; copy_psp_cmdline: ES=PSP_SEG; writes [arg_ptr] into PSP:[0x80..0xFF]
+; Format: [len][optional ' ' + up to 125 bytes][0x0D]
+copy_psp_cmdline:
+    push ax
+    push cx
+    push si
+    push di
+    mov si, [arg_ptr]
+    mov di, 0x0081
+    xor cx, cx
+    cmp byte [si], 0
+    je .done
+    mov byte [es:di], ' '
+    inc di
+    inc cx
+.loop:
+    lodsb
+    test al, al
+    jz .done
+    cmp cx, 126
+    jae .done
+    mov [es:di], al
+    inc di
+    inc cx
+    jmp .loop
+.done:
+    mov byte [es:di], 0x0D
+    mov [es:0x0080], cl
+    pop di
+    pop si
+    pop cx
+    pop ax
     ret
 
 ; try_exec_exe: loads and runs an MZ .EXE (default ext "EXE") from root dir.
@@ -4169,6 +4241,10 @@ try_exec_exe:
     jb .loaded
     cmp ax, 0x0FF8
     jae .loaded
+    mov bx, [exec_seg]
+    add bx, 0x40
+    cmp bx, [mcb_limit_seg]
+    ja .not_found
     push ax
     sub ax, 2
     add ax, 11
@@ -4231,7 +4307,8 @@ try_exec_exe:
 .reloc_done:
     pop ds
 
-    ; Write real 16-byte MCB header at PSP_SEG-1 (005F:0000)
+    ; Reset process state and write real 16-byte MCB header at PSP_SEG-1
+    call reset_proc_state
     mov ax, PSP_SEG - 1
     mov es, ax
     mov byte [es:0x00], 'Z'
@@ -4251,7 +4328,7 @@ try_exec_exe:
     mov ax, [mcb_limit_seg]
     mov [es:0x02], ax
     mov word [es:0x16], PSP_SEG
-    mov word [es:0x80], 0x0D00
+    call copy_psp_cmdline
     pop es
 
     ; Reset bump allocator above loaded EXE
