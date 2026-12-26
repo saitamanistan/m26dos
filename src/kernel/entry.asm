@@ -4786,8 +4786,14 @@ do_dir:
 .dir_uc:
     sub al, 'A'
     cmp al, 2
-    jae .dir_drv_ok
+    jae .dir_bad_drv
     mov [cur_drive], al
+    jmp .dir_drv_ok
+.dir_bad_drv:
+    mov dx, msg_bad_drive
+    mov ah, 0x09
+    int 0x21
+    ret
 .dir_drv_ok:
     mov al, [cur_drive]
     add al, 'A'
@@ -7922,6 +7928,7 @@ msg_free_suf: db " KB", 0x0D, 0x0A, '$'
 msg_prompt:  db "A:\>", '$'
 msg_ver:     db "m26dos 0.1.0 (MS-DOS 3.30 compatible core)", 0x0D, 0x0A, '$'
 msg_dir_hdr: db "Directory of A:\", 0x0D, 0x0A, '$'
+msg_bad_drive: db "Invalid drive specification", 0x0D, 0x0A, '$'
 msg_help:    db "Commands: VER, DIR, TYPE, ECHO, CLS, HELP, <PROG>.COM (UP/DOWN history)", 0x0D, 0x0A, '$'
 msg_bad_cmd: db "Bad command or file name", 0x0D, 0x0A, '$'
 msg_not_found: db "File not found", 0x0D, 0x0A, '$'
