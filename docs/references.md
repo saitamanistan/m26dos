@@ -9,7 +9,7 @@
 |---|---|---|
 | `pc98-clean-bios` | https://github.com/saitamanistan/pc98-clean-bios | 実行ターゲット BIOS（クリーンルーム PC-98 BIOS）。`spec/`, `unicorn-harness/`, `tests/run_tests.py` 等を参照・利用。 |
 | `pc98-disk` | https://github.com/saitamanistan/pc98-disk | ディスクイメージ作成・操作ツール（`.img` / `.fdi` / `.hdi` / `.nhd` / `.d88`, `FAT12`/`FAT16`, `mkfd`/`mkhd`/`sys`/`build` TOML レシピ）。 |
-| `mc98` | `UNVERIFIED`（URL 未記入・要追記） | PC-98 向け 2 画面ファイルマネージャー（Open Watcom ビルド）。VZ 連携・実アプリ検証対象としても活用可能。 |
+| `mc98` | https://github.com/saitamanistan/mc98 | PC-98 向け 2 画面ファイルマネージャー（Open Watcom ビルド）。VZ 連携・実アプリ検証対象としても活用可能。 |
 | `fdkernel` (FreeDOS(98)) | https://github.com/lpproj/fdkernel | FreeDOS(98) カーネル（`nec98test_cherry-picked` ブランチ等）。調査・仕様抽出専用。 |
 | `FDOS/kernel` (FreeDOS) | https://github.com/FDOS/kernel | FreeDOS カーネル。調査・仕様抽出専用。 |
 | `dosbox-x` | https://github.com/joncampbell123/dosbox-x | DOSBox-X（PC-98 モード・DOS/LFN エッジケース確認、クロスチェック候補）。 |
