@@ -148,9 +148,7 @@ shell_loop:
     sti
     call init_hw_cursor
 
-    mov dx, msg_prompt
-    mov ah, 0x09
-    int 0x21
+    call print_prompt
 
     call read_line
     call exec_command
@@ -1603,10 +1601,14 @@ int21_handler:
     pop ax
     jc .fn40_sync
 
-    ; offset within cluster = pos_lo & 1023
-    mov bx, [si + 8]
-    and bx, 0x03FF
-    mov dx, 1024
+    ; offset within cluster = pos_lo & (cluster_bytes - 1)
+    push ax
+    call get_cluster_bytes
+    mov dx, ax
+    pop ax
+    mov bx, dx
+    dec bx
+    and bx, [si + 8]
     sub dx, bx
     cmp dx, cx
     jbe .fn40_chk_ok
@@ -1659,14 +1661,18 @@ int21_handler:
     ; If crossed cluster boundary and more bytes remain, allocate next cluster
     test cx, cx
     jz .fn40_sync
-    test word [si + 8], 0x03FF
+    push ax
+    call get_cluster_bytes
+    dec ax
+    test [si + 8], ax
+    pop ax
     jnz .fn40_loop
     push ax
     call next_fat12_cluster
     cmp ax, 2
     jb .fn40_alloc_next
-    cmp ax, 0x0FF8
-    jae .fn40_alloc_next
+    call is_eoc_cluster
+    jc .fn40_alloc_next
     add sp, 2
     mov [si + 4], ax
     jmp .fn40_loop
@@ -2222,10 +2228,8 @@ int21_handler:
     iret
 
 .fn_713b:
-    ; LFN CHDIR (root-only Phase 4.4)
-    xor ax, ax
-    call iret_clr_cf
-    iret
+    ; LFN CHDIR -> share full CWD handler with AH=3Bh (SPEC-0036)
+    jmp .fn_3b
 
 .fn_7143:
     ; LFN Get/Set File Attributes (BL=00h get, BL=01h set)
@@ -2564,10 +2568,66 @@ int21_handler:
     iret
 
 .fn_47:
-    ; Get Current Directory: DL=drive, DS:SI=64B buffer -> root "" (NUL byte)
-    mov byte [si], 0
+    ; Get Current Directory: DL=drive (0=default, 1=A:, 2=B:), DS:SI=64B buffer (SPEC-0036)
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+
+    ; Save caller DS:SI into ES:DI
+    push ds
+    pop es
+    mov di, si
+
+    push cs
+    pop ds
+    mov al, dl
+    test al, al
+    jnz .fn47_explicit
+    mov al, [cur_drive]
+    jmp .fn47_chk
+.fn47_explicit:
+    dec al
+.fn47_chk:
+    cmp al, 2
+    jae .fn47_bad_drv
+
+    ; Source = CS:cwd_paths + al * 64
+    xor ah, ah
+    mov cl, 6
+    shl ax, cl
+    mov si, cwd_paths
+    add si, ax
+.fn47_cp:
+    lodsb
+    stosb
+    test al, al
+    jnz .fn47_cp
+
     xor ax, ax
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
     call iret_clr_cf
+    iret
+.fn47_bad_drv:
+    mov word [last_err_ax], 0x000F
+    mov ax, 0x000F              ; invalid drive
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
     iret
 
 .fn_43:
@@ -2800,11 +2860,24 @@ int21_handler:
     jc .fn4e_none_norestore
     mov al, [cur_drive]
     mov [ff_drive], al
-    call strip_path_prefix
-    call parse_wild_pat
-    mov word [ff_idx], 0
     call load_fat_and_root
     jc .fn4e_none
+    call split_dir_and_pat
+    cmp byte [has_dir_part], 0
+    je .fn4e_use_cwd
+    push si
+    mov si, dir_part_buf
+    call resolve_dir_path
+    pop si
+    jc .fn4e_none
+    mov [ff_dir_cl], ax
+    jmp .fn4e_pat
+.fn4e_use_cwd:
+    call get_cwd_cl_ax
+    mov [ff_dir_cl], ax
+.fn4e_pat:
+    call parse_wild_pat
+    mov word [ff_idx], 0
     call find_next_match
     jc .fn4e_none
     call restore_path_drive
@@ -3009,8 +3082,8 @@ int21_handler:
 .fn_4b_load:
     cmp ax, 2
     jb .fn_4b_loaded
-    cmp ax, 0x0FF8
-    jae .fn_4b_loaded
+    call is_eoc_cluster
+    jc .fn_4b_loaded
     mov bx, [exec_seg]
     add bx, 0x40
     cmp bx, [mcb_limit_seg]
@@ -3429,7 +3502,7 @@ int21_handler:
     iret
 
 .fn_3b:
-    ; CHDIR: accept root or existing directory name
+    ; CHDIR: full hierarchical subdirectory navigation per drive (SPEC-0036)
     push bx
     push cx
     push dx
@@ -3454,23 +3527,45 @@ int21_handler:
     push cs
     pop ds
     mov si, sfn_raw_buf
-    call strip_path_prefix
-    cmp byte [si], 0
-    je .fn3b_ok
-    cmp byte [si], '.'
-    jne .fn3b_chk
-    cmp byte [si + 1], 0
-    je .fn3b_ok
-.fn3b_chk:
-    mov di, ext_empty
-    call parse_sfn_name
+    call apply_path_drive
+    jc .fn3b_nf_nr
     call load_fat_and_root
     jc .fn3b_nf
-    call find_root_entry_attr
+    ; Skip optional "X:" prefix
+    mov si, sfn_raw_buf
+    cmp byte [si], 0
+    je .fn3b_ok
+    cmp byte [si + 1], ':'
+    jne .fn3b_res
+    add si, 2
+.fn3b_res:
+    call resolve_dir_path
     jc .fn3b_nf
-    test al, 0x10
-    jz .fn3b_nf
+    ; Store cwd_clusters[cur_drive] = tmp_dir_cl
+    push ax
+    xor bh, bh
+    mov bl, [cur_drive]
+    shl bx, 1
+    mov ax, [tmp_dir_cl]
+    mov [cwd_clusters + bx], ax
+    ; Store cwd_paths[cur_drive] = tmp_dir_path
+    push cs
+    pop es
+    xor bh, bh
+    mov bl, [cur_drive]
+    mov cl, 6
+    shl bx, cl
+    mov di, cwd_paths
+    add di, bx
+    mov si, tmp_dir_path
+.fn3b_save_p:
+    lodsb
+    stosb
+    test al, al
+    jnz .fn3b_save_p
+    pop ax
 .fn3b_ok:
+    call restore_path_drive
     xor ax, ax
     pop es
     pop ds
@@ -3482,6 +3577,8 @@ int21_handler:
     call iret_clr_cf
     iret
 .fn3b_nf:
+    call restore_path_drive
+.fn3b_nf_nr:
     mov word [last_err_ax], 0x0003
     mov ax, 0x0003
     pop es
@@ -3884,8 +3981,8 @@ int21_handler:
     mov ax, [si + 4]            ; curr_cluster
     cmp ax, 2
     jb .fn3f_done
-    cmp ax, 0x0FF8
-    jae .fn3f_done
+    call is_eoc_cluster
+    jc .fn3f_done
 
     cmp ax, [tmp_cache_cl]
     je .fn3f_cached
@@ -3900,10 +3997,14 @@ int21_handler:
     mov [tmp_cache_cl], ax
 .fn3f_cached:
 
-    ; offset within cluster = pos_lo & 1023
-    mov bx, [si + 8]
-    and bx, 0x03FF
-    mov dx, 1024
+    ; offset within cluster = pos_lo & (cluster_bytes - 1)
+    push ax
+    call get_cluster_bytes
+    mov dx, ax
+    pop ax
+    mov bx, dx
+    dec bx
+    and bx, [si + 8]
     sub dx, bx                  ; bytes left in cluster
     cmp dx, cx
     jbe .fn3f_chunk_ok
@@ -3929,7 +4030,11 @@ int21_handler:
     sub cx, dx
 
     ; If pos_lo hit cluster boundary, advance curr_cluster
-    test word [si + 8], 0x03FF
+    push ax
+    call get_cluster_bytes
+    dec ax
+    test [si + 8], ax
+    pop ax
     jnz .fn3f_loop
     push ax
     push cx
@@ -4794,6 +4899,22 @@ exec_command:
     mov di, cmd_dir
     call str_eq
     je do_dir
+    mov di, cmd_cd
+    call str_eq
+    je do_cd
+    mov di, cmd_chdir
+    call str_eq
+    je do_cd
+    ; Accept compact forms like "CD.." or "CD\"
+    cmp word [tok_buf], 0x4443      ; "CD"
+    jne .not_cd_compact
+    cmp byte [tok_buf + 2], '.'
+    je .cd_compact
+    cmp byte [tok_buf + 2], '\'
+    je .cd_compact
+    cmp byte [tok_buf + 2], '/'
+    je .cd_compact
+.not_cd_compact:
     mov di, cmd_type
     call str_eq
     je do_type
@@ -4810,6 +4931,16 @@ exec_command:
     mov ah, 0x09
     int 0x21
 .done:
+    ret
+.cd_compact:
+    mov dx, tok_buf + 2
+    mov ah, 0x3B
+    int 0x21
+    jnc .cd_c_ok
+    mov dx, msg_inv_dir
+    mov ah, 0x09
+    int 0x21
+.cd_c_ok:
     ret
 
 str_eq:
@@ -4860,8 +4991,35 @@ do_help:
     int 0x21
     ret
 
+do_cd:
+    mov si, [arg_ptr]
+    cmp byte [si], 0
+    jne .cd_set
+    ; No argument: print "<drv>:\<cwd>\r\n"
+    mov al, [cur_drive]
+    add al, 'A'
+    call con_putc
+    mov al, ':'
+    call con_putc
+    mov al, '\'
+    call con_putc
+    call get_cwd_path_si
+    call print_asciiz
+    call print_crlf
+    ret
+.cd_set:
+    mov dx, si
+    mov ah, 0x3B
+    int 0x21
+    jnc .cd_ok
+    mov dx, msg_inv_dir
+    mov ah, 0x09
+    int 0x21
+.cd_ok:
+    ret
+
 do_dir:
-    ; Save current drive and handle optional "A:" / "B:" argument
+    ; Save current drive and handle optional "A:" / "B:" and/or subdir path argument
     mov al, [cur_drive]
     mov [dir_saved_drv], al
     mov si, [arg_ptr]
@@ -4880,6 +5038,7 @@ do_dir:
     cmp al, 2
     jae .dir_bad_drv
     mov [cur_drive], al
+    add si, 2
     jmp .dir_drv_ok
 .dir_bad_drv:
     mov dx, msg_bad_drive
@@ -4887,50 +5046,100 @@ do_dir:
     int 0x21
     ret
 .dir_drv_ok:
+    push si
+    call load_fat_and_root
+    pop si
+    jc .dir_err
+
+    ; Determine target directory cluster and display path in tmp_dir_path
+    cmp byte [si], 0
+    jne .dir_resolve
+    call get_cwd_cl_ax
+    mov [dir_scan_cl], ax
+    ; Copy current cwd_path into tmp_dir_path for header
+    push es
+    push cs
+    pop es
+    call get_cwd_path_si
+    mov di, tmp_dir_path
+.dir_cp_cwd:
+    lodsb
+    stosb
+    test al, al
+    jnz .dir_cp_cwd
+    pop es
+    jmp .dir_hdr
+.dir_resolve:
+    call resolve_dir_path
+    jnc .dir_res_ok
+    mov dx, msg_inv_dir
+    mov ah, 0x09
+    int 0x21
+    jmp .dir_restore
+.dir_res_ok:
+    mov [dir_scan_cl], ax
+.dir_hdr:
     mov al, [cur_drive]
     add al, 'A'
     mov [msg_dir_hdr + 13], al
-
-    call load_fat_and_root
-    jc .dir_err
-
-    mov dx, msg_dir_hdr
+    mov dx, msg_dir_hdr_np
     mov ah, 0x09
     int 0x21
+    mov al, [cur_drive]
+    add al, 'A'
+    call con_putc
+    mov al, ':'
+    call con_putc
+    mov al, '\'
+    call con_putc
+    mov si, tmp_dir_path
+    call print_asciiz
+    call print_crlf
 
     mov byte [lfn_active], 0
+    xor bx, bx                  ; entry index
     push es
-    mov ax, ROOT_SEG
-    mov es, ax
-    xor bx, bx
-    mov cx, 192
 .entry_loop:
+    mov ax, [dir_scan_cl]
+    call dir_read_entry
+    jc .dir_done
+    ; dir_read_entry returns ES:SI; adapt to ES:BX convention for LFN helpers
+    push bx
+    mov bx, si
     mov al, [es:bx]
     test al, al
-    jz .dir_done
+    jz .dir_done_pop
     cmp al, 0xE5
-    je .reset_next
+    je .reset_next_pop
     mov al, [es:bx + 11]
     cmp al, 0x0F                ; VFAT LFN entry
-    je .handle_lfn
+    je .handle_lfn_pop
     test al, 0x08               ; volume label
-    jnz .reset_next
+    jnz .reset_next_pop
 
     ; Save and print 11-byte 8.3 name
-    push cx
-    mov si, bx
+    push si
     mov cx, 11
 .name_loop:
     mov al, [es:si]
     call con_putc
     inc si
     loop .name_loop
+    pop si
     mov al, ' '
     call con_putc
     call con_putc
+    test byte [es:bx + 11], 0x10
+    jnz .print_dir_tag
     mov ax, [es:bx + 28]        ; file size low 16 bits
     xor dx, dx
     call print_u32_dec
+    jmp .after_size
+.print_dir_tag:
+    mov dx, msg_dir_tag
+    mov ah, 0x09
+    int 0x21
+.after_size:
 
     ; If we have a valid matching LFN sequence, append it!
     cmp byte [lfn_active], 0
@@ -4948,20 +5157,23 @@ do_dir:
 .no_lfn:
     call print_crlf
     mov byte [lfn_active], 0
-    pop cx
-    jmp .next
+    pop bx
+    inc bx
+    jmp .entry_loop
 
-.handle_lfn:
-    push cx
+.handle_lfn_pop:
     call parse_lfn_entry_es_bx
-    pop cx
-    jmp .next
+    pop bx
+    inc bx
+    jmp .entry_loop
 
-.reset_next:
+.reset_next_pop:
     mov byte [lfn_active], 0
-.next:
-    add bx, 32
-    loop .entry_loop
+    pop bx
+    inc bx
+    jmp .entry_loop
+.dir_done_pop:
+    pop bx
 .dir_done:
     pop es
     jmp .dir_restore
@@ -6055,7 +6267,7 @@ find_root_entry:
     pop bx
     ret
 
-; next_fat12_cluster: AX = cluster -> AX = next cluster (FAT16 EOC normalized to 0x0FF8)
+; next_fat12_cluster: AX = cluster -> AX = next cluster (FAT16 raw 16-bit value, EOC=0xFFF8..0xFFFF)
 next_fat12_cluster:
     push bx
     push cx
@@ -6087,12 +6299,9 @@ next_fat12_cluster:
     and bx, 0x00FF
     shl bx, 1
     mov dx, [es:bx]
-    cmp dx, 0xFFF8
-    jb .out
-    mov dx, 0x0FF8              ; normalize FAT16 EOC for existing callers
     jmp .out
 .f16_err:
-    mov dx, 0x0FF8
+    mov dx, 0xFFF8
 .out:
     mov ax, dx
     pop es
@@ -6116,8 +6325,8 @@ do_type:
 .cl_loop:
     cmp ax, 2
     jb .done
-    cmp ax, 0x0FF8
-    jae .done
+    call is_eoc_cluster
+    jc .done
     push ax
     call cl_to_lba_cx
     mov dx, TMP_SEG
@@ -6125,14 +6334,17 @@ do_type:
     pop ax
     jc .disk_err
 
-    ; Output min(1024, file_rem) bytes from TMP_SEG:0000
+    ; Output min(cluster_bytes, file_rem) bytes from TMP_SEG:0000
     mov cx, [file_rem]
     test cx, cx
     jz .done
-    cmp cx, 1024
+    push ax
+    call get_cluster_bytes
+    cmp cx, ax
     jbe .cnt_ok
-    mov cx, 1024
+    mov cx, ax
 .cnt_ok:
+    pop ax
     sub [file_rem], cx
     push ax
     push es
@@ -6183,8 +6395,8 @@ try_exec_com:
 .load_loop:
     cmp ax, 2
     jb .loaded
-    cmp ax, 0x0FF8
-    jae .loaded
+    call is_eoc_cluster
+    jc .loaded
     mov bx, [exec_seg]
     add bx, 0x40
     cmp bx, [mcb_limit_seg]
@@ -6337,8 +6549,8 @@ try_exec_exe:
 .load_loop:
     cmp ax, 2
     jb .loaded
-    cmp ax, 0x0FF8
-    jae .loaded
+    call is_eoc_cluster
+    jc .loaded
     mov bx, [exec_seg]
     add bx, 0x40
     cmp bx, [mcb_limit_seg]
@@ -6790,7 +7002,7 @@ set_fat12_cluster:
     pop ax
     jmp .done
 .fat16:
-    cmp dx, 0x0FF8
+    cmp dx, 0xFFF8
     jb .f16_store
     mov dx, 0xFFFF
 .f16_store:
@@ -6825,6 +7037,10 @@ alloc_free_cluster:
     jnz .next
     mov ax, cx
     mov dx, 0x0FFF
+    call is_cur_fat16
+    jne .mark_eoc
+    mov dx, 0xFFFF
+.mark_eoc:
     call set_fat12_cluster
     mov ax, cx
     clc
@@ -6847,8 +7063,8 @@ free_fat12_chain:
 .loop:
     cmp ax, 2
     jb .done
-    cmp ax, 0x0FF8
-    jae .done
+    call is_eoc_cluster
+    jc .done
     push ax
     call next_fat12_cluster
     mov dx, ax                  ; save next
@@ -6966,6 +7182,39 @@ is_cur_fat16:
     mov al, 1
     test al, al
     pop ax
+    ret
+
+; is_eoc_cluster: AX = cluster -> CF=1 iff EOC (FAT16: >=0xFFF8, FAT12: >=0x0FF8)
+is_eoc_cluster:
+    call is_cur_fat16
+    je .fat16
+    cmp ax, 0x0FF8
+    jae .yes
+    clc
+    ret
+.fat16:
+    cmp ax, 0xFFF8
+    jae .yes
+    clc
+    ret
+.yes:
+    stc
+    ret
+
+; get_cluster_bytes: returns AX = cluster size in bytes (512*disk_spc on HDD, 1024 on 2HD FDD)
+get_cluster_bytes:
+    push cx
+    call is_cur_hdd
+    jne .fdd
+    xor ah, ah
+    mov al, [cs:disk_spc]
+    mov cl, 9
+    shl ax, cl                  ; * 512 bytes/sector
+    pop cx
+    ret
+.fdd:
+    mov ax, 1024
+    pop cx
     ret
 
 ; advance_exec_seg: advances exec_seg by 1 cluster (512B*spc on HDD, 1024B on 2HD FDD)
@@ -7188,8 +7437,8 @@ load_root_file_tmp:
 .ld_loop:
     cmp ax, 2
     jb .ok
-    cmp ax, 0x0FF8
-    jae .ok
+    call is_eoc_cluster
+    jc .ok
     push ax
     call cl_to_lba_cx
     mov dx, [exec_seg]
@@ -7593,7 +7842,8 @@ find_root_entry_attr:
     pop bx
     ret
 
-; find_next_match: scans ROOT_SEG from ff_idx; writes 43-byte FindData to dta_seg:dta_off
+; find_next_match: scans ff_dir_cl (0=ROOT_SEG, >0=subdir chain) from ff_idx;
+; writes 43-byte FindData to dta_seg:dta_off
 find_next_match:
     push ax
     push bx
@@ -7604,16 +7854,10 @@ find_next_match:
     push es
 .loop:
     mov bx, [ff_idx]
-    cmp bx, 192
-    jae .none
-    mov ax, bx
-    mov cl, 5
-    shl ax, cl
     inc word [ff_idx]
-
-    mov dx, ROOT_SEG
-    mov es, dx
-    mov si, ax                  ; ES:SI -> 32-byte dir entry
+    mov ax, [ff_dir_cl]
+    call dir_read_entry
+    jc .none
     mov al, [es:si]
     test al, al
     jz .none
@@ -8047,6 +8291,8 @@ cmd_ver:     db "VER", 0
 cmd_cls:     db "CLS", 0
 cmd_echo:    db "ECHO", 0
 cmd_dir:     db "DIR", 0
+cmd_cd:      db "CD", 0
+cmd_chdir:   db "CHDIR", 0
 cmd_type:    db "TYPE", 0
 cmd_help:    db "HELP", 0
 ext_com:     db "COM", 0
@@ -8073,8 +8319,11 @@ msg_free_suf: db " KB", 0x0D, 0x0A, '$'
 msg_prompt:  db "A:\>", '$'
 msg_ver:     db "m26dos 0.1.0 (MS-DOS 3.30 compatible core)", 0x0D, 0x0A, '$'
 msg_dir_hdr: db "Directory of A:\", 0x0D, 0x0A, '$'
+msg_dir_hdr_np: db "Directory of ", '$'
+msg_dir_tag: db "<DIR>", '$'
+msg_inv_dir: db "Invalid directory", 0x0D, 0x0A, '$'
 msg_bad_drive: db "Invalid drive specification", 0x0D, 0x0A, '$'
-msg_help:    db "Commands: VER, DIR, TYPE, ECHO, CLS, HELP, <PROG>.COM (UP/DOWN history)", 0x0D, 0x0A, '$'
+msg_help:    db "Commands: VER, DIR, CD, TYPE, ECHO, CLS, HELP, <PROG>.COM (UP/DOWN history)", 0x0D, 0x0A, '$'
 msg_bad_cmd: db "Bad command or file name", 0x0D, 0x0A, '$'
 msg_not_found: db "File not found", 0x0D, 0x0A, '$'
 msg_disk_err: db "Disk read error", 0x0D, 0x0A, '$'
@@ -8229,6 +8478,535 @@ tok_buf:     times 16 db 0
 sfn_buf:     times 11 db 0
 lfn_buf:     times 261 db 0
 hist_buf:    times HIST_COUNT * HIST_STRIDE db 0
+
+; ============================================================================
+; Subdirectory / CWD helpers (SPEC-0036)
+; ============================================================================
+
+print_prompt:
+    push ax
+    push si
+    mov al, [cur_drive]
+    add al, 'A'
+    call con_putc
+    mov al, ':'
+    call con_putc
+    mov al, '\'
+    call con_putc
+    call get_cwd_path_si
+    call print_asciiz
+    mov al, '>'
+    call con_putc
+    pop si
+    pop ax
+    ret
+
+get_cwd_cl_ax:
+    push bx
+    xor bh, bh
+    mov bl, [cur_drive]
+    shl bx, 1
+    mov ax, [cwd_clusters + bx]
+    pop bx
+    ret
+
+get_cwd_path_si:
+    push ax
+    push cx
+    xor ah, ah
+    mov al, [cur_drive]
+    mov cl, 6
+    shl ax, cl
+    mov si, cwd_paths
+    add si, ax
+    pop cx
+    pop ax
+    ret
+
+; dir_read_entry: AX = dir_cluster (0=root), BX = entry index (0..)
+; Assumes DS=CS and FAT/root already loaded. Returns CF=0, ES:SI -> 32B entry.
+dir_read_entry:
+    push ax
+    push bx
+    push cx
+    push dx
+    push di
+
+    test ax, ax
+    jnz .sub
+    ; Root directory
+    cmp bx, 192
+    jae .fail
+    mov si, bx
+    mov cl, 5
+    shl si, cl
+    mov dx, ROOT_SEG
+    mov es, dx
+    clc
+    jmp .out
+
+.sub:
+    ; Subdirectory cluster chain (1 sector at a time in TMP_SEG)
+    ; FD: 32 entries/sec, 1 sec/cl.  HDD: 16 entries/sec, disk_spc sec/cl.
+    push ax                     ; save start cluster
+    call is_cur_hdd
+    je .sub_hdd
+    mov cx, 32                  ; entries_per_sec (1024B)
+    mov di, 1                   ; spc
+    jmp .sub_calc
+.sub_hdd:
+    mov cx, 16                  ; entries_per_sec (512B)
+    xor dx, dx
+    mov dl, [disk_spc]
+    mov di, dx
+.sub_calc:
+    ; sec_idx = BX / entries_per_sec, ent_in_sec = BX % entries_per_sec
+    mov ax, bx
+    xor dx, dx
+    div cx                      ; AX = sec_idx, DX = ent_in_sec
+    push dx                     ; save ent_in_sec
+    ; cl_hop = sec_idx / spc, sec_in_cl = sec_idx % spc
+    xor dx, dx
+    div di                      ; AX = cl_hop, DX = sec_in_cl
+    mov cx, ax                  ; CX = cl_hop
+    mov bx, dx                  ; BX = sec_in_cl
+    pop di                      ; DI = ent_in_sec
+    pop ax                      ; AX = start cluster
+
+.hop:
+    test cx, cx
+    jz .hop_done
+    call next_fat12_cluster
+    cmp ax, 2
+    jb .fail
+    cmp ax, 0x0FF8
+    jae .fail
+    dec cx
+    jmp .hop
+.hop_done:
+    cmp ax, 2
+    jb .fail
+    cmp ax, 0x0FF8
+    jae .fail
+    push di                     ; save ent_in_sec
+    call cl_to_lba_cx           ; AX = cluster start LBA
+    add ax, bx                  ; + sec_in_cl
+    mov cx, 1
+    mov dx, TMP_SEG
+    call fd_read_sectors
+    pop di
+    jc .fail
+    mov word [cs:tmp_cache_cl], 0
+    mov si, di
+    mov cl, 5
+    shl si, cl
+    mov dx, TMP_SEG
+    mov es, dx
+    clc
+    jmp .out
+.fail:
+    stc
+.out:
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; dir_find_subdir_cl: AX = parent cluster (0=root), CS:sfn_buf = 11B 8.3 name
+; Returns CF=0, AX = child first cluster (attr & 0x10), else CF=1.
+dir_find_subdir_cl:
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push es
+
+    mov dx, ax                  ; DX = parent cluster
+    xor bx, bx                  ; entry index
+.l:
+    mov ax, dx
+    call dir_read_entry
+    jc .nf
+    mov al, [es:si]
+    test al, al
+    jz .nf
+    cmp al, 0xE5
+    je .nxt
+    mov al, [es:si + 11]
+    cmp al, 0x0F
+    je .nxt
+    test al, 0x08
+    jnz .nxt
+    test al, 0x10               ; must be directory
+    jz .nxt
+    push si
+    push di
+    mov di, si
+    mov si, sfn_buf
+    mov cx, 11
+    repe cmpsb
+    pop di
+    pop si
+    jne .nxt
+    mov ax, [es:si + 26]        ; first cluster
+    clc
+    jmp .out
+.nxt:
+    inc bx
+    jmp .l
+.nf:
+    stc
+.out:
+    pop es
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    ret
+
+; cwd_path_append: appends CS:seg_buf to CS:tmp_dir_path with '\' separator
+cwd_path_append:
+    push ax
+    push cx
+    push si
+    push di
+    mov di, tmp_dir_path
+    xor cx, cx
+.find_end:
+    cmp byte [di], 0
+    je .at_end
+    inc di
+    inc cx
+    cmp cx, 62
+    jae .done
+    jmp .find_end
+.at_end:
+    test cx, cx
+    jz .copy
+    mov byte [di], '\'
+    inc di
+    inc cx
+    cmp cx, 62
+    jae .done
+.copy:
+    mov si, seg_buf
+.cp:
+    lodsb
+    test al, al
+    jz .term
+    cmp cx, 62
+    jae .term
+    stosb
+    inc cx
+    jmp .cp
+.term:
+    mov byte [di], 0
+.done:
+    pop di
+    pop si
+    pop cx
+    pop ax
+    ret
+
+; cwd_path_pop: removes last '\segment' from CS:tmp_dir_path
+cwd_path_pop:
+    push ax
+    push bx
+    push si
+    mov si, tmp_dir_path
+    xor bx, bx                  ; last '\' + 1 or 0
+.scan:
+    lodsb
+    test al, al
+    jz .done_scan
+    cmp al, 0x81
+    jb .not_dbcs
+    cmp al, 0x9F
+    jbe .skip_tr
+    cmp al, 0xE0
+    jb .not_dbcs
+    cmp al, 0xFC
+    ja .not_dbcs
+.skip_tr:
+    cmp byte [si], 0
+    je .done_scan
+    inc si
+    jmp .scan
+.not_dbcs:
+    cmp al, '\'
+    jne .scan
+    mov bx, si                  ; points right after '\'
+    jmp .scan
+.done_scan:
+    test bx, bx
+    jz .clear
+    dec bx
+    mov byte [bx], 0
+    jmp .out
+.clear:
+    mov byte [tmp_dir_path], 0
+.out:
+    pop si
+    pop bx
+    pop ax
+    ret
+
+; resolve_dir_path: DS=CS, SI=path (without drive prefix)
+; Returns CF=0, AX = target cluster (and tmp_dir_cl, tmp_dir_path set), else CF=1.
+resolve_dir_path:
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push es
+
+    push cs
+    pop es
+
+    ; Absolute path if starts with '\' or '/'
+    cmp byte [si], '\'
+    je .abs
+    cmp byte [si], '/'
+    je .abs
+    ; Relative: start from current drive's CWD
+    call get_cwd_cl_ax
+    mov [tmp_dir_cl], ax
+    push si
+    call get_cwd_path_si
+    mov di, tmp_dir_path
+.cp_init:
+    lodsb
+    stosb
+    test al, al
+    jnz .cp_init
+    pop si
+    jmp .skip_sep
+.abs:
+    mov word [tmp_dir_cl], 0
+    mov byte [tmp_dir_path], 0
+
+.skip_sep:
+    cmp byte [si], '\'
+    je .adv_sep
+    cmp byte [si], '/'
+    je .adv_sep
+    jmp .chk_end
+.adv_sep:
+    inc si
+    jmp .skip_sep
+.chk_end:
+    cmp byte [si], 0
+    je .ok
+
+    ; Extract next segment into seg_buf (uppercased, DBCS-safe)
+    mov di, seg_buf
+    xor cx, cx
+.ext:
+    lodsb
+    test al, al
+    jz .ext_done_nul
+    cmp al, '\'
+    je .ext_done
+    cmp al, '/'
+    je .ext_done
+    cmp al, 0x81
+    jb .ext_asc
+    cmp al, 0x9F
+    jbe .ext_dbcs
+    cmp al, 0xE0
+    jb .ext_asc
+    cmp al, 0xFC
+    ja .ext_asc
+.ext_dbcs:
+    cmp cx, 13
+    jae .ext_dbcs_skip
+    stosb
+    inc cx
+.ext_dbcs_skip:
+    lodsb
+    test al, al
+    jz .ext_done_nul
+    cmp cx, 14
+    jae .ext
+    stosb
+    inc cx
+    jmp .ext
+.ext_asc:
+    cmp al, 'a'
+    jb .ext_store
+    cmp al, 'z'
+    ja .ext_store
+    sub al, 32
+.ext_store:
+    cmp cx, 14
+    jae .ext
+    stosb
+    inc cx
+    jmp .ext
+.ext_done_nul:
+    dec si                      ; keep SI pointing at NUL
+.ext_done:
+    mov byte [di], 0
+
+    ; "." -> no-op
+    cmp byte [seg_buf], '.'
+    jne .not_dot
+    cmp byte [seg_buf + 1], 0
+    je .skip_sep
+    ; ".." -> parent
+    cmp byte [seg_buf + 1], '.'
+    jne .not_dot
+    cmp byte [seg_buf + 2], 0
+    jne .not_dot
+    cmp word [tmp_dir_cl], 0
+    je .skip_sep                ; parent of root is root
+    push si
+    mov di, sfn_buf
+    mov word [di], 0x2E2E       ; ".."
+    add di, 2
+    mov cx, 9
+    mov al, ' '
+    rep stosb
+    mov ax, [tmp_dir_cl]
+    call dir_find_subdir_cl
+    pop si
+    jc .fail
+    mov [tmp_dir_cl], ax
+    call cwd_path_pop
+    jmp .skip_sep
+
+.not_dot:
+    push si
+    mov si, seg_buf
+    mov di, ext_empty
+    call parse_sfn_name
+    mov ax, [tmp_dir_cl]
+    call dir_find_subdir_cl
+    pop si
+    jc .fail
+    mov [tmp_dir_cl], ax
+    call cwd_path_append
+    jmp .skip_sep
+
+.ok:
+    mov ax, [tmp_dir_cl]
+    clc
+    jmp .out
+.fail:
+    stc
+.out:
+    pop es
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    ret
+
+; split_dir_and_pat: splits CS:sfn_raw_buf (may have "X:") into optional
+; dir_part_buf (has_dir_part=1) and returns SI pointing to filename pattern.
+split_dir_and_pat:
+    push ax
+    push bx
+    push cx
+    push di
+    push es
+
+    push cs
+    pop es
+    mov byte [has_dir_part], 0
+    mov si, sfn_raw_buf
+    cmp byte [si], 0
+    je .done
+    cmp byte [si + 1], ':'
+    jne .scan_init
+    add si, 2
+.scan_init:
+    mov bx, si                  ; start of path (after optional "X:")
+    xor di, di                  ; last sep offset + 1 (0 = none)
+    mov cx, bx
+.scan:
+    mov al, [bx]
+    test al, al
+    jz .scan_done
+    cmp al, 0x81
+    jb .not_dbcs
+    cmp al, 0x9F
+    jbe .skip_tr
+    cmp al, 0xE0
+    jb .not_dbcs
+    cmp al, 0xFC
+    ja .not_dbcs
+.skip_tr:
+    inc bx
+    cmp byte [bx], 0
+    je .scan_done
+    inc bx
+    jmp .scan
+.not_dbcs:
+    cmp al, '\'
+    je .mark
+    cmp al, '/'
+    je .mark
+    inc bx
+    jmp .scan
+.mark:
+    inc bx
+    mov di, bx                  ; points right after sep
+    jmp .scan
+.scan_done:
+    test di, di
+    jz .no_dir
+    mov byte [has_dir_part], 1
+    ; Copy [CX .. DI-1] to dir_part_buf; if only "\" then keep "\"
+    mov si, cx
+    mov bx, di
+    sub bx, cx                  ; length including trailing sep
+    mov di, dir_part_buf
+    cmp bx, 1
+    jne .copy_dir
+    mov byte [di], '\'
+    mov byte [di + 1], 0
+    mov si, cx
+    inc si
+    jmp .done
+.copy_dir:
+    dec bx                      ; strip trailing sep
+    push cx
+    mov cx, bx
+    cmp cx, 62
+    jbe .cd_ok
+    mov cx, 62
+.cd_ok:
+    rep movsb
+    mov byte [di], 0
+    pop cx
+    inc si                      ; skip trailing sep -> filename pattern
+    jmp .done
+.no_dir:
+    mov si, cx
+.done:
+    pop es
+    pop di
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+cwd_clusters:   dw 0, 0
+cwd_paths:      times 128 db 0
+ff_dir_cl:      dw 0
+dir_scan_cl:    dw 0
+tmp_dir_cl:     dw 0
+tmp_dir_path:   times 64 db 0
+dir_part_buf:   times 64 db 0
+seg_buf:        times 16 db 0
+has_dir_part:   db 0
 
 kernel_end:
 
