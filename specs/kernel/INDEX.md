@@ -25,10 +25,12 @@
 | `24h` | 致命的エラーハンドラ | P1 | Absent | ディスク未挿入・書込保護等 |
 | `25h` | 絶対ディスク読み取り | P2 | Absent | `UNVERIFIED`: 32bit セクタ番号拡張 |
 | `26h` | 絶対ディスク書き込み | P2 | Absent | 同上 |
-| `27h` | 常駐終了 (TSR) | P1 | Absent | VZ 常駐モード等 |
-| `28h` | アイドル割り込み | P2 | Absent | TSR キー待ちフック |
+| `27h` | 常駐終了 (TSR) | P1 | **Implemented** | `spec-21-tsr.md` (`run_tsr_unicorn.py`) |
+| `28h` | アイドル割り込み | P2 | **Implemented** | `iret`（VZ ファイラ待機） |
 | `29h` | 高速コンソール出力 | P1 | **Implemented** | Shift_JIS 漢字 2 セル出力対応 |
 | `2Fh` | マルチプレクス割り込み | P1 | **Implemented** | XMS 3.00 (`4300h/4310h`, `spec-2f-xms.md`) |
+| `67h` | LIM EMS 4.0 | P1 | **Implemented** | `EMMXXXX0` / `D000h` / 1 MB (`spec-67-ems.md`, `EMS=OFF` 可) |
+| `DCh` | PC-98 DOS 制御スタブ | P1 | **Stub** | `iret`（VZ モード判定） |
 
 ---
 
@@ -119,11 +121,11 @@
 
 | AH/AX | 機能 | 優先度 | ステータス | 備考 |
 |---|---|---|---|---|
-| `31h` | 常駐終了 (`KEEP`) | P1 | Absent | VZ 常駐モード |
-| `48h` | メモリ確保 (MCB) | P0 | **Stub** | バンプ確保 |
+| `31h` | 常駐終了 (`KEEP`) | P1 | **Implemented** | `spec-21-tsr.md` (`run_tsr_unicorn.py`) |
+| `48h` | メモリ確保 (MCB) | P0 | **Implemented** | `jc` 16bit 桁あふれ防止済み（`DOSCHK`） |
 | `49h` | メモリ解放 (MCB) | P0 | **Stub** | no-op 成功 |
-| `4Ah` | メモリサイズ変更 (MCB) | P0 | **Stub** | PSP 基準リサイズ |
-| `4Bh` | プログラム実行 (`EXEC`) | P0 | **Stub** | シェルからの `.COM`/`.EXE` 実行は実装済み。`INT 21h` 経由呼び出しは次バッチ |
+| `4Ah` | メモリサイズ変更 (MCB) | P0 | **Implemented** | `jc` 16bit 桁あふれ防止済み（`DOSCHK2`） |
+| `4Bh` | プログラム実行 (`EXEC`) | P0 | **Implemented** | `AX=4B00h` 子 `.COM` + `AH=4Dh` 復帰（`spec-21-exec-api.md`） |
 | `4Ch` | 終了コード付き終了 (`EXIT`) | P0 | **Implemented** | |
 | `4Dh` | 終了コード取得 | P0 | **Implemented** | |
 | `50h` | カレント PSP 設定 | P1 | **Implemented** | |
@@ -134,21 +136,21 @@
 
 ## 3. M1 必須拡張: VFAT / LFN (`INT 21h AX=71xxh`)
 
-すべて **Absent**（データ層 `src/fs/vfat_lfn.c` と `DIR` LFN 表示は実装済み、`INT 21h AX=71xxh` ディスパッチは次バッチ）。
+データ層 `src/fs/vfat_lfn.c`・`DIR` LFN 表示・`INT 21h AX=71xxh` 基本ディスパッチ（`spec-21-lfn-api.md`, `spec-21-lfn-write.md`, `DOSCHK3.COM`）実装済み。
 
 | AX | 機能 | 優先度 | ステータス |
 |---|---|---|---|
-| `7139h` | LFN ディレクトリ作成 | P0 | Absent |
-| `713Ah` | LFN ディレクトリ削除 | P0 | Absent |
+| `7139h` | LFN ディレクトリ作成 | P0 | **Implemented** (SFN 接続) |
+| `713Ah` | LFN ディレクトリ削除 | P0 | **Implemented** (SFN 接続) |
 | `713Bh` | LFN カレントディレクトリ変更 | P0 | **Implemented** |
-| `7141h` | LFN ファイル削除 | P0 | Absent |
+| `7141h` | LFN ファイル削除 | P0 | **Implemented** (SFN 接続) |
 | `7143h` | LFN 属性取得/設定 | P0 | Absent |
 | `7147h` | LFN カレントディレクトリ取得 | P0 | **Implemented** |
 | `714Eh` | LFN `FindFirst` | P0 | **Implemented** |
 | `714Fh` | LFN `FindNext` | P0 | **Implemented** |
-| `7156h` | LFN リネーム / 移動 | P0 | Absent |
-| `7160h` | LFN `Truename` / SFN・LFN 変換 | P0 | Absent |
-| `716Ch` | LFN 拡張オープン / 作成 | P0 | Absent |
+| `7156h` | LFN リネーム / 移動 | P0 | **Implemented** (SFN 接続) |
+| `7160h` | LFN `Truename` / SFN・LFN 変換 | P0 | **Implemented** (SFN 接続) |
+| `716Ch` | LFN 拡張オープン / 作成 | P0 | **Implemented** (`DX=01h/10h/11h/12h`) |
 | `71A0h` | ボリューム情報取得 | P0 | **Implemented** |
 | `71A1h` | LFN `FindClose` | P0 | **Implemented** |
 | `71A6h` | ハンドルからファイル情報取得 | P1 | Absent |
