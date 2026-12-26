@@ -3489,8 +3489,17 @@ try_exec_com:
     jmp .load_loop
 
 .loaded:
-    ; Build minimal 256-byte PSP at PSP_SEG:0000
+    ; Write real 16-byte MCB header at PSP_SEG-1 (005F:0000)
     push es
+    mov ax, PSP_SEG - 1
+    mov es, ax
+    mov byte [es:0x00], 'Z'     ; last block
+    mov word [es:0x01], PSP_SEG ; owner = PSP
+    mov ax, [mcb_limit_seg]
+    sub ax, PSP_SEG
+    mov [es:0x03], ax           ; size in paragraphs
+
+    ; Build minimal 256-byte PSP at PSP_SEG:0000
     mov ax, PSP_SEG
     mov es, ax
     xor di, di
@@ -3498,8 +3507,9 @@ try_exec_com:
     xor ax, ax
     rep stosw
     mov word [es:0x00], 0x20CD  ; INT 20h
-    mov ax, [kern_ss]
+    mov ax, [mcb_limit_seg]
     mov [es:0x02], ax           ; top of free conventional memory
+    mov word [es:0x16], PSP_SEG ; parent PSP (self, never 0000h)
     mov word [es:0x80], 0x0D00  ; len=0, CR
     pop es
 
@@ -3602,6 +3612,15 @@ try_exec_exe:
 .reloc_done:
     pop ds
 
+    ; Write real 16-byte MCB header at PSP_SEG-1 (005F:0000)
+    mov ax, PSP_SEG - 1
+    mov es, ax
+    mov byte [es:0x00], 'Z'
+    mov word [es:0x01], PSP_SEG
+    mov ax, [mcb_limit_seg]
+    sub ax, PSP_SEG
+    mov [es:0x03], ax
+
     ; Build minimal 256-byte PSP at PSP_SEG:0000
     mov ax, PSP_SEG
     mov es, ax
@@ -3610,8 +3629,9 @@ try_exec_exe:
     xor ax, ax
     rep stosw
     mov word [es:0x00], 0x20CD  ; INT 20h
-    mov ax, [kern_ss]
+    mov ax, [mcb_limit_seg]
     mov [es:0x02], ax
+    mov word [es:0x16], PSP_SEG
     mov word [es:0x80], 0x0D00
     pop es
 
