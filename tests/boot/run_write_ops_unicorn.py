@@ -197,9 +197,9 @@ def main():
     args = ap.parse_args()
 
     bios_dir = Path(args.bios_dir)
-    banks_dir = bios_dir / "build" / "banks"
+    banks_dir = bios_dir / "dist" / "banks"
     if not banks_dir.exists():
-        banks_dir = bios_dir / "dist" / "banks"
+        banks_dir = bios_dir / "build" / "banks"
     sys.path.insert(0, str(bios_dir / "unicorn-harness" / "bios"))
     import bios_harness  # noqa: E402
 

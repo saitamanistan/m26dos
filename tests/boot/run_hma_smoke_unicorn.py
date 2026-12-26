@@ -102,9 +102,9 @@ def main():
     args = ap.parse_args()
 
     bios_dir = Path(args.bios_dir)
-    banks_dir = bios_dir / "build" / "banks"
+    banks_dir = bios_dir / "dist" / "banks"
     if not banks_dir.exists():
-        banks_dir = bios_dir / "dist" / "banks"
+        banks_dir = bios_dir / "build" / "banks"
 
     image_path = Path(args.image)
     if not image_path.exists():
