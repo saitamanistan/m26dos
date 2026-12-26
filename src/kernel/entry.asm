@@ -950,6 +950,7 @@ int21_handler:
     jne .fn_02
     call kbd_poll
     jz .fn_06_empty
+    call kbd_getc               ; consume the key (per MS-DOS AH=06h DL=FFh spec)
     call iret_clr_zf
     iret
 .fn_06_empty:

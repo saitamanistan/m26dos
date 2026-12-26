@@ -52,6 +52,7 @@ BOOT_TESTS = [
 
 APP_TESTS = [
     "tests/boot/run_vz_smoke_unicorn.py",
+    "tests/boot/run_vz_edit_unicorn.py",
     "tests/boot/run_mc98_smoke_unicorn.py",
 ]
 
