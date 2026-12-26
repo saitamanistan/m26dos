@@ -18,18 +18,34 @@ HIST_COUNT  equ 8
 HIST_STRIDE equ 80
 
 kernel_entry:
+    jmp relocator
+
+; Align resident kernel body to offset 0x0010 so it runs identically at:
+;   - FFFF:0010 (HMA, physical 100000h) when extended RAM / A20 is available
+;   - 9C00:0010 (TOP of conventional RAM, physical 9C010h) fallback
+times 0x0010 - ($ - $$) db 0
+
+kernel_body:
+    ; Entry from relocator:
+    ;   CS = dest_seg (0xFFFF or 0x9C00)
+    ;   DL = boot_dev
+    ;   DH = 1 if HMA, 0 if TOP fallback
+    ;   BX = stack segment for kernel (0x9F00 for HMA, 0x9B00 for TOP)
     cli
     push cs
     pop ds
     push cs
     pop es
-    mov [boot_dev], al
-    mov ax, 0x0800
-    mov ss, ax
+    mov [boot_dev], dl
+    mov [hma_mode], dh
+    mov ss, bx
     mov sp, 0x0FFE
     cld
 
-    ; Install IVT handlers: INT 20h, INT 21h, INT 29h
+    ; Save kernel stack segment so INT 20h / 4Ch can restore it
+    mov [kern_ss], bx
+
+    ; Install IVT handlers pointing directly at relocated CS
     xor ax, ax
     mov es, ax
     mov word [es:0x20 * 4], int20_handler
@@ -45,11 +61,31 @@ kernel_entry:
 
     call clear_screen
 
-    ; Boot banner via INT 21h AH=09h (proves dispatcher works immediately)
+    ; Boot banner via INT 21h AH=09h (proves relocated dispatcher works!)
     mov dx, msg_banner
     mov ah, 0x09
     int 0x21
-    mov dx, msg_detail
+    cmp byte [hma_mode], 0
+    je .show_top
+    mov dx, msg_hma
+    jmp .show_mode
+.show_top:
+    mov dx, msg_top
+.show_mode:
+    mov ah, 0x09
+    int 0x21
+
+    ; Print free conventional memory in KB: (kern_ss - 0x0060) / 64
+    mov dx, msg_free_pre
+    mov ah, 0x09
+    int 0x21
+    mov ax, [kern_ss]
+    sub ax, 0x0060
+    mov cl, 6
+    shr ax, cl
+    xor dx, dx
+    call print_u32_dec
+    mov dx, msg_free_suf
     mov ah, 0x09
     int 0x21
 
@@ -253,7 +289,7 @@ int21_exit_common:
     push cs
     pop es
     cli
-    mov ax, 0x0800
+    mov ax, [cs:kern_ss]
     mov ss, ax
     mov sp, 0x0FFE
     sti
@@ -887,6 +923,8 @@ fd_read_sectors:
 ; ============================================================================
 
 boot_dev:    db 0
+hma_mode:    db 0
+kern_ss:     dw 0x9B00
 cur_drive:   db 0
 last_rc:     db 0
 cur_row:     db 0
@@ -904,7 +942,10 @@ cmd_dir:     db "DIR", 0
 cmd_help:    db "HELP", 0
 
 msg_banner:  db "m26dos 0.1.0 - clean-room PC-98 DOS", 0x0D, 0x0A, '$'
-msg_detail:  db "Booted from FD (KERNEL.SYS loaded at 0060:0000)", 0x0D, 0x0A, '$'
+msg_hma:     db "Kernel: HMA (FFFF:0010)", '$'
+msg_top:     db "Kernel: TOP (9C00:0010)", '$'
+msg_free_pre: db " | Free conv: ", '$'
+msg_free_suf: db " KB", 0x0D, 0x0A, '$'
 msg_prompt:  db "A:\>", '$'
 msg_ver:     db "m26dos 0.1.0 (MS-DOS 3.30 compatible core)", 0x0D, 0x0A, '$'
 msg_dir_hdr: db "Directory of A:\", 0x0D, 0x0A, '$'
@@ -915,3 +956,115 @@ msg_disk_err: db "Disk read error", 0x0D, 0x0A, '$'
 cmd_buf:     times CMD_MAX db 0
 tok_buf:     times 16 db 0
 hist_buf:    times HIST_COUNT * HIST_STRIDE db 0
+
+kernel_end:
+
+; ============================================================================
+; One-shot Boot Relocator (runs at 0060:0000, NOT copied to high memory)
+; ============================================================================
+
+relocator:
+    cli
+    push cs
+    pop ds
+    mov dx, 0x0800
+    mov ss, dx
+    mov sp, 0x0FFE
+    cld
+
+    mov bl, al                  ; save boot_dev in BL
+
+    ; Enable PC-98 A20 gate (ports F2h / F6h)
+    xor al, al
+    out 0xF2, al
+    mov al, 0x02
+    out 0xF6, al
+
+    ; Probe HMA at FFFF:0010 vs low RAM 0000:0000
+    call probe_hma
+    test ax, ax
+    jz .use_top
+
+    mov bp, 0xFFFF              ; dest_seg = HMA
+    mov bh, 1                   ; hma_mode = 1
+    mov dx, 0x9F00              ; kernel stack right below TVRAM
+    jmp .do_copy
+
+.use_top:
+    mov bp, 0x9C00              ; dest_seg = TOP of conventional RAM
+    mov bh, 0                   ; hma_mode = 0
+    mov dx, 0x9B00              ; kernel stack right below kernel
+
+.do_copy:
+    push bx                     ; save boot_dev + hma_mode
+    push dx                     ; save kernel SS
+
+    mov es, bp                  ; ES:DI = dest_seg:0010
+    mov di, kernel_body
+    mov si, kernel_body
+    mov cx, kernel_end - kernel_body
+    rep movsb
+
+    pop bx                      ; BX = kernel SS
+    pop dx                      ; DL = boot_dev, DH = hma_mode
+
+    ; Far jump to dest_seg:kernel_body
+    push bp
+    mov ax, kernel_body
+    push ax
+    retf
+
+; probe_hma: returns AX=1 if writable distinct HMA exists at FFFF:0010, else AX=0.
+; Preserves original bytes at 0000:0000 and FFFF:0010.
+probe_hma:
+    push bx
+    push ds
+    push es
+
+    xor ax, ax
+    mov ds, ax                  ; DS = 0000h
+
+    ; First check PC-98 BIOS work area EXPMMSZ (0000:0401h, 128 KiB units above 1 MiB).
+    cmp byte [ds:0x0401], 0
+    je .fail_no_probe
+
+    mov ax, 0xFFFF
+    mov es, ax                  ; ES = FFFFh
+
+    mov cl, [ds:0x0000]         ; save low byte
+    mov ch, [es:0x0010]         ; save high byte
+
+    ; Pattern 1: orig_low ^ 0xA5
+    mov al, cl
+    xor al, 0xA5
+    mov [es:0x0010], al
+    mov ah, [es:0x0010]
+    cmp ah, al
+    jne .fail
+    cmp [ds:0x0000], cl         ; wrapped onto low RAM?
+    jne .fail
+
+    ; Pattern 2: orig_low ^ 0x5A
+    mov al, cl
+    xor al, 0x5A
+    mov [es:0x0010], al
+    mov ah, [es:0x0010]
+    cmp ah, al
+    jne .fail
+    cmp [ds:0x0000], cl
+    jne .fail
+
+    mov [es:0x0010], ch         ; restore HMA byte
+    mov [ds:0x0000], cl         ; restore low byte
+    mov ax, 1
+    jmp .done
+
+.fail:
+    mov [ds:0x0000], cl
+.fail_no_probe:
+    xor ax, ax
+.done:
+    pop es
+    pop ds
+    pop bx
+    ret
