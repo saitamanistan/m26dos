@@ -1,0 +1,28 @@
+# ビルド成果物・一時ファイル
+/build/
+*.img
+*.fdi
+*.hdi
+*.d88
+*.bin
+*.com
+*.sys
+*.exe
+*.obj
+*.o
+*.map
+*.lst
+*.log
+
+# 外部参考リポジトリ（refs/ 内の説明ファイル以外は除外）
+/refs/*
+!/refs/.gitkeep
+
+# OS / エディタ
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
