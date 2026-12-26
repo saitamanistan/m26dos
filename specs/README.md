@@ -14,7 +14,7 @@
 |---|---|---|
 | [SPEC-0001](./SPEC-0001-mvp-scope.md) | MVP スコープ・全体アーキテクチャ（ブート〜`COMMAND.COM`、日本語/VFAT/LFN、VZ） | Draft |
 | [SPEC-0002](./boot/spec-fd-ipl.md) | ブート / IPL & `pc98-clean-bios` 前提（2HD FD + 最小カーネル） | Implemented (Phase 1) |
-| `SPEC-0003` | カーネル基本・メモリ管理・プロセス実行（システムコール一覧: [kernel/INDEX.md](./kernel/INDEX.md)） | Planned |
+| [SPEC-0003](./kernel/spec-21-core.md) | カーネル基本・最小 `INT 21h`・`A:\>` プロンプト（システムコール一覧: [kernel/INDEX.md](./kernel/INDEX.md)） | Implemented (Phase 3) |
 | [SPEC-0004](./dbcs/spec-cp932.md) | 日本語（CP932 / DBCS）文字処理 | Implemented (Phase 2) |
 | [SPEC-0005](./fs/spec-vfat-lfn.md) | FAT12/16 & VFAT / LFN ファイルシステム | Implemented (Phase 2) |
 | `SPEC-0006` | 基本デバイス・コンソール入出力 | Planned |
