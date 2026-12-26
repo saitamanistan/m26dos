@@ -3624,6 +3624,30 @@ do_help:
     ret
 
 do_dir:
+    ; Save current drive and handle optional "A:" / "B:" argument
+    mov al, [cur_drive]
+    mov [dir_saved_drv], al
+    mov si, [arg_ptr]
+    cmp byte [si], 0
+    je .dir_drv_ok
+    cmp byte [si + 1], ':'
+    jne .dir_drv_ok
+    mov al, [si]
+    cmp al, 'a'
+    jb .dir_uc
+    cmp al, 'z'
+    ja .dir_uc
+    sub al, 32
+.dir_uc:
+    sub al, 'A'
+    cmp al, 2
+    jae .dir_drv_ok
+    mov [cur_drive], al
+.dir_drv_ok:
+    mov al, [cur_drive]
+    add al, 'A'
+    mov [msg_dir_hdr + 13], al
+
     call load_fat_and_root
     jc .dir_err
 
@@ -3697,11 +3721,16 @@ do_dir:
     loop .entry_loop
 .dir_done:
     pop es
-    ret
+    jmp .dir_restore
 .dir_err:
     mov dx, msg_disk_err
     mov ah, 0x09
     int 0x21
+.dir_restore:
+    mov al, [dir_saved_drv]
+    mov [cur_drive], al
+    add al, 'A'
+    mov [msg_dir_hdr + 13], al
     ret
 
 ; parse_lfn_entry_es_bx: ES:BX -> 32-byte LFN dir entry (DS = kernel CS)
@@ -5326,6 +5355,7 @@ bat_line_buf: times CMD_MAX db 0
 hma_mode:    db 0
 kern_ss:     dw 0x9B00
 cur_drive:   db 0
+dir_saved_drv: db 0
 last_rc:     db 0
 cur_row:     db 0
 cur_col:     db 0
