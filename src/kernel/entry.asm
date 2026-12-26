@@ -1106,6 +1106,8 @@ int21_handler:
     iret
 
 .fn_0d:
+    mov byte [cs:fat_root_cached_drv], 0xFF
+    mov word [cs:tmp_cache_cl], 0
     call iret_clr_cf
     iret
 
@@ -1115,6 +1117,7 @@ int21_handler:
     jae .fn_0e_done
     mov [cs:cur_drive], dl
     mov word [cs:tmp_cache_cl], 0
+    mov byte [cs:fat_root_cached_drv], 0xFF
     push ax
     mov al, 'A'
     add al, dl
@@ -4696,6 +4699,13 @@ calc_sfn_checksum_es_bx:
     ret
 
 load_fat_and_root:
+    mov al, [cs:cur_drive]
+    cmp al, [cs:fat_root_cached_drv]
+    jne .reload
+    clc
+    ret
+.reload:
+    mov byte [cs:fat_root_cached_drv], 0xFF
     mov ax, 1                   ; FAT1: LBA 1..2
     mov cx, 2
     mov dx, FAT_SEG
@@ -4705,6 +4715,10 @@ load_fat_and_root:
     mov cx, 6
     mov dx, ROOT_SEG
     call fd_read_sectors
+    jc .err
+    mov al, [cs:cur_drive]
+    mov [cs:fat_root_cached_drv], al
+    clc
 .err:
     ret
 
@@ -6488,6 +6502,7 @@ wr_attr:     db 0
 tab_pfx:     times 12 db 0
 read_total:  dw 0
 tmp_cache_cl: dw 0
+fat_root_cached_drv: db 0xFF
 ftab:        times 48 db 0    ; 4 slots * 12 bytes
 
 cmd_buf:     times CMD_MAX db 0
