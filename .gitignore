@@ -18,6 +18,10 @@
 /refs/*
 !/refs/.gitkeep
 
+# Python cache
+__pycache__/
+*.pyc
+
 # OS / エディタ
 .DS_Store
 Thumbs.db

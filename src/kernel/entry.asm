@@ -57,6 +57,8 @@ kernel_body:
     mov [es:0x21 * 4 + 2], cs
     mov word [es:0x29 * 4], int29_handler
     mov [es:0x29 * 4 + 2], cs
+    mov word [es:0x2F * 4], int2f_handler
+    mov [es:0x2F * 4 + 2], cs
 
     push cs
     pop es
@@ -135,6 +137,77 @@ int29_handler:
     pop bx
     pop ax
     iret
+
+; INT 2Fh: Multiplex interrupt (Phase 3.8: XMS 3.00 AX=4300h/4310h)
+int2f_handler:
+    cmp byte [cs:hma_mode], 0
+    je .iret
+    cmp ax, 0x4300
+    je .xms_check
+    cmp ax, 0x4310
+    je .xms_entry_ptr
+.iret:
+    iret
+.xms_check:
+    mov al, 0x80                ; XMS driver installed
+    iret
+.xms_entry_ptr:
+    push cs
+    pop es
+    mov bx, xms_entry
+    iret
+
+; Minimal XMS 3.00 driver entry point (far call, AH = function)
+xms_entry:
+    jmp short .dispatch
+    nop
+    nop
+    nop
+.dispatch:
+    cmp ah, 0x00
+    je .ver
+    cmp ah, 0x01
+    je .req_hma
+    cmp ah, 0x02
+    je .rel_hma
+    cmp ah, 0x08
+    je .query_emb
+    xor ax, ax
+    mov bl, 0x80                ; not implemented
+    retf
+.ver:
+    mov ax, 0x0300              ; XMS 3.00
+    mov bx, 0x0100              ; internal rev 1.00
+    mov dx, 0x0001              ; HMA exists
+    retf
+.req_hma:
+    xor ax, ax
+    mov bl, 0x91                ; HMA already in use (kernel resides in HMA)
+    retf
+.rel_hma:
+    xor ax, ax
+    mov bl, 0x93                ; HMA not allocated by caller
+    retf
+.query_emb:
+    push ds
+    xor ax, ax
+    mov ds, ax
+    mov al, [ds:0x0401]         ; EXPMMSZ (128 KiB units above 1 MiB)
+    xor ah, ah
+    pop ds
+    mov cl, 7
+    shl ax, cl                  ; total extended KB
+    cmp ax, 64
+    jb .no_emb
+    sub ax, 64                  ; reserve 64 KiB for HMA
+    mov dx, ax
+    xor bl, bl
+    retf
+.no_emb:
+    xor ax, ax
+    xor dx, dx
+    mov bl, 0xA0                ; all extended memory allocated
+    retf
 
 int21_handler:
     sti
