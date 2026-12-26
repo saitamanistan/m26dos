@@ -237,8 +237,12 @@ int21_handler:
     je .fn_0b
     cmp ah, 0x19
     je .fn_19
+    cmp ah, 0x1A
+    je .fn_1a
     cmp ah, 0x25
     je .fn_25
+    cmp ah, 0x2F
+    je .fn_2f
     cmp ah, 0x30
     je .fn_30
     cmp ah, 0x35
@@ -251,6 +255,8 @@ int21_handler:
     je .fn_3e
     cmp ah, 0x3F
     je .fn_3f
+    cmp ah, 0x43
+    je .fn_43
     cmp ah, 0x47
     je .fn_47
     cmp ah, 0x48
@@ -263,8 +269,14 @@ int21_handler:
     je int21_exit_common
     cmp ah, 0x4D
     je .fn_4d
+    cmp ah, 0x4E
+    je .fn_4e
+    cmp ah, 0x4F
+    je .fn_4f
     cmp ax, 0x6300
     je .fn_6300
+    cmp ax, 0x6601
+    je .fn_6601
 
     ; Unsupported function: CF=1, AX=0001h
     mov ax, 0x0001
@@ -330,6 +342,18 @@ int21_handler:
     mov al, [cs:cur_drive]
     iret
 
+.fn_1a:
+    ; Set DTA = DS:DX
+    mov [cs:dta_off], dx
+    mov [cs:dta_seg], ds
+    iret
+
+.fn_2f:
+    ; Get DTA -> ES:BX
+    mov bx, [cs:dta_off]
+    mov es, [cs:dta_seg]
+    iret
+
 .fn_25:
     push bx
     push es
@@ -384,6 +408,184 @@ int21_handler:
     ; Get Current Directory: DL=drive, DS:SI=64B buffer -> root "" (NUL byte)
     mov byte [si], 0
     xor ax, ax
+    call iret_clr_cf
+    iret
+
+.fn_43:
+    ; Get/Set file attributes (AL=00h Get)
+    cmp al, 0x00
+    jne .fn_43_bad
+    push bx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+
+    ; Copy caller DS:DX to sfn_raw_buf
+    mov si, dx
+    push cs
+    pop es
+    mov di, sfn_raw_buf
+    mov cx, 63
+.fn43_cp:
+    lodsb
+    stosb
+    test al, al
+    jz .fn43_cp_done
+    loop .fn43_cp
+    mov byte [es:di], 0
+.fn43_cp_done:
+    push cs
+    pop ds
+    mov si, sfn_raw_buf
+    call strip_path_prefix
+    ; Empty / "." / ".." -> root directory (0x0010)
+    cmp byte [si], 0
+    je .fn43_dir
+    cmp byte [si], '.'
+    jne .fn43_file
+    cmp byte [si + 1], 0
+    je .fn43_dir
+.fn43_file:
+    mov di, ext_empty
+    call parse_sfn_name
+    call load_fat_and_root
+    jc .fn43_nf
+    call find_root_entry_attr
+    jc .fn43_nf
+    xor ch, ch
+    mov cl, al
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn43_dir:
+    mov cx, 0x0010
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn43_nf:
+    mov ax, 0x0002
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop bx
+    call iret_set_cf
+    iret
+.fn_43_bad:
+    mov ax, 0x0001
+    call iret_set_cf
+    iret
+
+.fn_4e:
+    ; FindFirst: DS:DX = pattern, CX = attr
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+
+    mov [cs:ff_attr], cx
+    mov si, dx
+    push cs
+    pop es
+    mov di, sfn_raw_buf
+    mov cx, 63
+.fn4e_cp:
+    lodsb
+    stosb
+    test al, al
+    jz .fn4e_cp_done
+    loop .fn4e_cp
+    mov byte [es:di], 0
+.fn4e_cp_done:
+    push cs
+    pop ds
+    mov si, sfn_raw_buf
+    call strip_path_prefix
+    call parse_wild_pat
+    mov word [ff_idx], 0
+    call load_fat_and_root
+    jc .fn4e_none
+    call find_next_match
+    jc .fn4e_none
+    xor ax, ax
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn4e_none:
+    mov ax, 0x0012              ; no more files
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
+    iret
+
+.fn_4f:
+    ; FindNext
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    push cs
+    pop ds
+    call load_fat_and_root
+    jc .fn4f_none
+    call find_next_match
+    jc .fn4f_none
+    xor ax, ax
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn4f_none:
+    mov ax, 0x0012
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
+    iret
+
+.fn_6601:
+    ; Get Global Code Page -> CP932 (Japanese Shift_JIS)
+    mov bx, 932
+    mov dx, 932
     call iret_clr_cf
     iret
 
@@ -2187,7 +2389,315 @@ prefix_eq:
     stc
     ret
 
+; strip_path_prefix: DS:SI -> ASCIIZ path; returns SI past drive "X:" and last '\' or '/'
+strip_path_prefix:
+    push ax
+    push bx
+    cmp byte [si], 0
+    je .done
+    cmp byte [si + 1], ':'
+    jne .scan
+    add si, 2
+.scan:
+    mov bx, si
+.l:
+    lodsb
+    test al, al
+    jz .end
+    cmp al, '\'
+    je .mark
+    cmp al, '/'
+    je .mark
+    jmp .l
+.mark:
+    mov bx, si
+    jmp .l
+.end:
+    mov si, bx
+.done:
+    pop bx
+    pop ax
+    ret
+
+; parse_wild_pat: DS:SI -> ASCIIZ pattern -> writes 11-byte uppercase pattern with '?' wildcards to ff_pat
+parse_wild_pat:
+    push ax
+    push bx
+    push cx
+    push si
+    ; Fill ff_pat with spaces
+    mov bx, ff_pat
+    mov cx, 11
+.clr:
+    mov byte [bx], ' '
+    inc bx
+    loop .clr
+    xor cx, cx
+    xor ah, ah                  ; 0=base, 1=ext
+.loop:
+    lodsb
+    test al, al
+    jz .done
+    cmp al, '.'
+    jne .not_dot
+    mov ah, 1
+    xor cx, cx
+    jmp .loop
+.not_dot:
+    cmp al, '*'
+    jne .not_star
+    test ah, ah
+    jnz .star_ext
+.sb:
+    cmp cx, 8
+    jae .loop
+    mov bx, ff_pat
+    add bx, cx
+    mov byte [bx], '?'
+    inc cx
+    jmp .sb
+.star_ext:
+    cmp cx, 3
+    jae .loop
+    mov bx, ff_pat + 8
+    add bx, cx
+    mov byte [bx], '?'
+    inc cx
+    jmp .star_ext
+.not_star:
+    cmp al, 'a'
+    jb .up_ok
+    cmp al, 'z'
+    ja .up_ok
+    sub al, 32
+.up_ok:
+    test ah, ah
+    jnz .ext_c
+    cmp cx, 8
+    jae .loop
+    mov bx, ff_pat
+    add bx, cx
+    mov [bx], al
+    inc cx
+    jmp .loop
+.ext_c:
+    cmp cx, 3
+    jae .loop
+    mov bx, ff_pat + 8
+    add bx, cx
+    mov [bx], al
+    inc cx
+    jmp .loop
+.done:
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; find_root_entry_attr: matches sfn_buf in ROOT_SEG; returns CF=0, AL=attr or CF=1
+find_root_entry_attr:
+    push bx
+    push cx
+    push si
+    push di
+    push es
+    mov ax, ROOT_SEG
+    mov es, ax
+    xor bx, bx
+    mov cx, 192
+.loop:
+    mov al, [es:bx]
+    test al, al
+    jz .nf
+    cmp al, 0xE5
+    je .next
+    cmp byte [es:bx + 11], 0x0F
+    je .next
+    push cx
+    mov di, bx
+    mov si, sfn_buf
+    mov cx, 11
+    repe cmpsb
+    pop cx
+    je .found
+.next:
+    add bx, 32
+    loop .loop
+.nf:
+    stc
+    jmp .ret
+.found:
+    mov al, [es:bx + 11]
+    clc
+.ret:
+    pop es
+    pop di
+    pop si
+    pop cx
+    pop bx
+    ret
+
+; find_next_match: scans ROOT_SEG from ff_idx; writes 43-byte FindData to dta_seg:dta_off
+find_next_match:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push es
+.loop:
+    mov bx, [ff_idx]
+    cmp bx, 192
+    jae .none
+    mov ax, bx
+    mov cl, 5
+    shl ax, cl
+    inc word [ff_idx]
+
+    mov dx, ROOT_SEG
+    mov es, dx
+    mov si, ax                  ; ES:SI -> 32-byte dir entry
+    mov al, [es:si]
+    test al, al
+    jz .none
+    cmp al, 0xE5
+    je .loop
+    mov al, [es:si + 11]
+    cmp al, 0x0F                ; skip LFN
+    je .loop
+    test al, 0x08               ; skip volume label
+    jnz .loop
+
+    ; Match 11-byte name against ff_pat ('?' wildcard)
+    mov cx, 11
+    mov di, ff_pat
+    push si
+.mc:
+    mov al, [di]
+    cmp al, '?'
+    je .m_ok
+    cmp al, [es:si]
+    jne .m_fail
+.m_ok:
+    inc di
+    inc si
+    loop .mc
+    pop si
+    jmp .matched
+.m_fail:
+    pop si
+    jmp .loop
+
+.matched:
+    ; Copy metadata into kernel scratch then write 43B FindData to DTA
+    mov al, [es:si + 11]        ; attr
+    mov [ff_tmp_attr], al
+    mov ax, [es:si + 22]        ; time
+    mov [ff_tmp_time], ax
+    mov ax, [es:si + 24]        ; date
+    mov [ff_tmp_date], ax
+    mov ax, [es:si + 28]        ; size lo
+    mov [ff_tmp_size], ax
+    mov ax, [es:si + 30]        ; size hi
+    mov [ff_tmp_size + 2], ax
+
+    ; Format 8.3 name as "NAME.EXT\0" into ff_name_buf
+    mov di, ff_name_buf
+    xor cx, cx
+.fn_base:
+    cmp cx, 8
+    jae .fn_ext_chk
+    push bx
+    mov bx, si
+    add bx, cx
+    mov al, [es:bx]
+    pop bx
+    cmp al, ' '
+    je .fn_ext_chk
+    mov [di], al
+    inc di
+    inc cx
+    jmp .fn_base
+.fn_ext_chk:
+    cmp byte [es:si + 8], ' '
+    je .fn_nul
+    mov byte [di], '.'
+    inc di
+    xor cx, cx
+.fn_ext:
+    cmp cx, 3
+    jae .fn_nul
+    push bx
+    mov bx, si
+    add bx, cx
+    mov al, [es:bx + 8]
+    pop bx
+    cmp al, ' '
+    je .fn_nul
+    mov [di], al
+    inc di
+    inc cx
+    jmp .fn_ext
+.fn_nul:
+    mov byte [di], 0
+
+    ; Write FindData to dta_seg:dta_off
+    mov ax, [dta_seg]
+    mov es, ax
+    mov di, [dta_off]
+    mov al, [ff_tmp_attr]
+    mov [es:di + 0x15], al
+    mov ax, [ff_tmp_time]
+    mov [es:di + 0x16], ax
+    mov ax, [ff_tmp_date]
+    mov [es:di + 0x18], ax
+    mov ax, [ff_tmp_size]
+    mov [es:di + 0x1A], ax
+    mov ax, [ff_tmp_size + 2]
+    mov [es:di + 0x1C], ax
+    mov si, ff_name_buf
+    add di, 0x1E
+    mov cx, 13
+.cp_name:
+    lodsb
+    stosb
+    test al, al
+    jz .ok
+    loop .cp_name
+.ok:
+    pop es
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    clc
+    ret
+.none:
+    pop es
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    stc
+    ret
+
 boot_dev:    db 0
+dta_off:     dw 0x0080
+dta_seg:     dw PSP_SEG
+ff_idx:      dw 0
+ff_attr:     dw 0
+ff_pat:      times 11 db ' '
+ff_tmp_attr: db 0
+ff_tmp_time: dw 0
+ff_tmp_date: dw 0
+ff_tmp_size: dd 0
+ff_name_buf: times 16 db 0
 mcb_next_seg:  dw 0x1060        ; right above PSP_SEG (0060h) + 64 KiB
 mcb_limit_seg: dw 0x9800        ; right below FAT_SEG (9800h)
 cfg_xms:     db 1
