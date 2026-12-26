@@ -1204,7 +1204,9 @@ int21_handler:
     test cx, cx
     jz .fn40_done
 
+    push cx
     call load_fat_and_root
+    pop cx
     jc .fn40_bad
 
 .fn40_loop:
@@ -1284,11 +1286,13 @@ int21_handler:
     ; Write cluster back to disk
     push ax
     push cx
+    push dx
     sub ax, 2
     add ax, 11
     mov cx, 1
     mov dx, TMP_SEG
     call fd_write_sectors
+    pop dx
     pop cx
     pop ax
     jc .fn40_sync
@@ -1704,7 +1708,7 @@ int21_handler:
     push cs
     pop ds
     cmp bx, 5
-    jb .fn68_bad
+    jb .fn68_ok
     cmp bx, 8
     ja .fn68_bad
     sub bx, 5
@@ -1714,6 +1718,7 @@ int21_handler:
     add bx, ax
     cmp byte [bx], 0
     je .fn68_bad
+.fn68_ok:
     pop ds
     pop bx
     call iret_clr_cf

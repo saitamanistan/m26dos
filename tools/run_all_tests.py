@@ -6,6 +6,7 @@ Usage:
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 import subprocess
 import sys
@@ -38,6 +39,7 @@ BOOT_TESTS = [
     "tests/boot/run_jp_filename_unicorn.py",
     "tests/boot/run_keyboard_unicorn.py",
     "tests/boot/run_exec_contract_unicorn.py",
+    "tests/boot/run_doschk_unicorn.py",
 ]
 
 APP_TESTS = [
@@ -50,6 +52,7 @@ def main() -> int:
     ap.add_argument("--bios-dir", default=str(DEFAULT_BIOS_DIR))
     ap.add_argument("--image", default=str(DEFAULT_IMAGE))
     ap.add_argument("--fast", action="store_true", help="skip app E2E smoke tests")
+    ap.add_argument("-j", "--jobs", type=int, default=4, help="parallel worker count")
     args = ap.parse_args()
 
     py = sys.executable
@@ -57,9 +60,7 @@ def main() -> int:
     if not args.fast:
         suites.extend(APP_TESTS)
 
-    results = []
-    t0_all = time.monotonic()
-    for rel in suites:
+    def run_one(idx: int, rel: str):
         script = ROOT / rel
         cmd = [py, str(script)]
         if rel.startswith("tests/boot/"):
@@ -76,19 +77,29 @@ def main() -> int:
             status = "PASS"
         else:
             status = "FAIL"
-        results.append((status, rel, dt, last))
+        return idx, status, rel, dt, last, out
+
+    results = []
+    t0_all = time.monotonic()
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as ex:
+        futs = [ex.submit(run_one, i, rel) for i, rel in enumerate(suites)]
+        for fut in as_completed(futs):
+            results.append(fut.result())
+
+    results.sort(key=lambda r: r[0])
+    for _, status, rel, dt, last, out in results:
         print(f"[{status:4s}] {dt:5.1f}s  {rel}  -- {last}")
-        if not ok:
+        if status == "FAIL":
             for line in out[-12:]:
                 print(f"       | {line}")
 
     total_dt = time.monotonic() - t0_all
-    passed = sum(1 for s, *_ in results if s == "PASS")
-    skipped = sum(1 for s, *_ in results if s == "SKIP")
-    failed = sum(1 for s, *_ in results if s == "FAIL")
+    passed = sum(1 for _, s, *_ in results if s == "PASS")
+    skipped = sum(1 for _, s, *_ in results if s == "SKIP")
+    failed = sum(1 for _, s, *_ in results if s == "FAIL")
     print(
         f"\nSummary: {passed} PASS, {skipped} SKIP, {failed} FAIL "
-        f"({len(results)} total, {total_dt:.1f}s)"
+        f"({len(results)} total, {total_dt:.1f}s, jobs={max(1, args.jobs)})"
     )
     return 1 if failed else 0
 
