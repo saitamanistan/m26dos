@@ -327,6 +327,8 @@ int21_handler:
     je .fn_6601
     cmp ah, 0x68
     je .fn_68
+    cmp ah, 0x71
+    je .fn_71
 
     ; Unsupported function: CF=1, AX=0001h
     mov ax, 0x0001
@@ -1130,6 +1132,179 @@ int21_handler:
     mov word [last_err_ax], 0x0006
     mov ax, 0x0006
     pop ds
+    pop bx
+    call iret_set_cf
+    iret
+
+; INT 21h AH=71h: VFAT / LFN API (SPEC-0015)
+.fn_71:
+    cmp al, 0xA0
+    je .fn_71a0
+    cmp al, 0xA1
+    je .fn_71a1
+    cmp al, 0x4E
+    je .fn_714e
+    cmp al, 0x4F
+    je .fn_714f
+    cmp al, 0x47
+    je .fn_47
+    cmp al, 0x3B
+    je .fn_713b
+    ; Unsupported LFN subfunction -> AX=7100h, CF=1
+    mov ax, 0x7100
+    call iret_set_cf
+    iret
+
+.fn_713b:
+    ; LFN CHDIR (root-only Phase 4.4)
+    xor ax, ax
+    call iret_clr_cf
+    iret
+
+.fn_71a0:
+    ; Get Volume Information: ES:DI = fsname buf, CX = buf size
+    push si
+    push di
+    push ds
+    push cs
+    pop ds
+    mov si, lfn_fsname
+.l71a0_cp:
+    lodsb
+    test cx, cx
+    jz .l71a0_done
+    stosb
+    dec cx
+    test al, al
+    jnz .l71a0_cp
+.l71a0_done:
+    pop ds
+    pop di
+    pop si
+    xor ax, ax
+    mov bx, 0x4006              ; LFN supported + case-preserving + case-insensitive
+    mov cx, 255                 ; max filename length
+    mov dx, 260                 ; max path length
+    call iret_clr_cf
+    iret
+
+.fn_71a1:
+    ; LFN FindClose: BX = search handle (1)
+    cmp bx, 1
+    jne .l71a1_bad
+    mov byte [cs:lfn_sh_open], 0
+    xor ax, ax
+    call iret_clr_cf
+    iret
+.l71a1_bad:
+    mov ax, 0x0006
+    call iret_set_cf
+    iret
+
+.fn_714e:
+    ; LFN FindFirst: DS:DX=pattern, CX=attr, SI=dt fmt, ES:DI=318B FindData
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+
+    ; Save caller FindData pointer ES:DI
+    mov [cs:lfn_fd_off], di
+    mov [cs:lfn_fd_seg], es
+
+    ; Copy caller pattern DS:DX -> sfn_raw_buf
+    mov si, dx
+    push cs
+    pop es
+    mov di, sfn_raw_buf
+    mov cx, 63
+.l714e_cp:
+    lodsb
+    stosb
+    test al, al
+    jz .l714e_cp_done
+    loop .l714e_cp
+    mov byte [es:di], 0
+.l714e_cp_done:
+    push cs
+    pop ds
+    mov si, sfn_raw_buf
+    call strip_path_prefix
+    call parse_wild_pat
+    mov word [lfn_ff_idx], 0
+    mov byte [lfn_active], 0
+    mov byte [lfn_sh_open], 1
+    call load_fat_and_root
+    jc .l714e_none
+    call lfn_find_next_match
+    jc .l714e_none
+    mov ax, 1                   ; search handle 1
+    xor cx, cx
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+.l714e_none:
+    mov byte [lfn_sh_open], 0
+    mov ax, 0x0012
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
+    iret
+
+.fn_714f:
+    ; LFN FindNext: BX=handle(1), SI=dt fmt, ES:DI=318B FindData
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    mov [cs:lfn_fd_off], di
+    mov [cs:lfn_fd_seg], es
+    push cs
+    pop ds
+    cmp bx, 1
+    jne .l714f_none
+    cmp byte [lfn_sh_open], 0
+    je .l714f_none
+    call load_fat_and_root
+    jc .l714f_none
+    call lfn_find_next_match
+    jc .l714f_none
+    xor ax, ax
+    xor cx, cx
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+.l714f_none:
+    mov ax, 0x0012
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
     pop bx
     call iret_set_cf
     iret
@@ -3832,7 +4007,222 @@ find_next_match:
     stc
     ret
 
+; lfn_find_next_match: scans ROOT_SEG from lfn_ff_idx, verifies VFAT LFN entries,
+; writes WIN32_FIND_DATA (318B) to lfn_fd_seg:lfn_fd_off.
+lfn_find_next_match:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push es
+.loop:
+    mov bx, [lfn_ff_idx]
+    cmp bx, 192
+    jae .none
+    mov ax, bx
+    mov cl, 5
+    shl ax, cl
+    inc word [lfn_ff_idx]
+
+    mov dx, ROOT_SEG
+    mov es, dx
+    mov si, ax                  ; ES:SI -> 32-byte dir entry
+    mov al, [es:si]
+    test al, al
+    jz .none
+    cmp al, 0xE5
+    je .reset_loop
+    mov al, [es:si + 11]
+    cmp al, 0x0F                ; LFN entry
+    je .handle_lfn
+    test al, 0x08               ; volume label
+    jnz .reset_loop
+
+    ; Normal SFN entry: match against ff_pat OR valid LFN exists
+    mov byte [lfn_tmp_ok], 0
+    cmp byte [lfn_active], 0
+    je .chk_pat
+    cmp byte [lfn_expect_seq], 0
+    jne .chk_pat
+    push bx
+    mov bx, si
+    call calc_sfn_checksum_es_bx
+    pop bx
+    cmp al, [lfn_csum]
+    jne .chk_pat
+    mov byte [lfn_tmp_ok], 1
+
+.chk_pat:
+    ; For "*.*" (all '?'), always match; otherwise match SFN
+    mov cx, 11
+    mov di, ff_pat
+    push si
+.mc:
+    mov al, [di]
+    cmp al, '?'
+    je .m_ok
+    cmp al, [es:si]
+    jne .m_fail
+.m_ok:
+    inc di
+    inc si
+    loop .mc
+    pop si
+    jmp .matched
+.m_fail:
+    pop si
+    mov byte [lfn_active], 0
+    jmp .loop
+
+.handle_lfn:
+    push bx
+    mov bx, si
+    call parse_lfn_entry_es_bx
+    pop bx
+    jmp .loop
+
+.reset_loop:
+    mov byte [lfn_active], 0
+    jmp .loop
+
+.matched:
+    ; Copy metadata
+    mov al, [es:si + 11]
+    mov [ff_tmp_attr], al
+    mov ax, [es:si + 22]
+    mov [ff_tmp_time], ax
+    mov ax, [es:si + 24]
+    mov [ff_tmp_date], ax
+    mov ax, [es:si + 28]
+    mov [ff_tmp_size], ax
+    mov ax, [es:si + 30]
+    mov [ff_tmp_size + 2], ax
+
+    ; Format SFN "NAME.EXT\0" into ff_name_buf
+    mov di, ff_name_buf
+    xor cx, cx
+.fb:
+    cmp cx, 8
+    jae .fec
+    push bx
+    mov bx, si
+    add bx, cx
+    mov al, [es:bx]
+    pop bx
+    cmp al, ' '
+    je .fec
+    mov [di], al
+    inc di
+    inc cx
+    jmp .fb
+.fec:
+    cmp byte [es:si + 8], ' '
+    je .fnul
+    mov byte [di], '.'
+    inc di
+    xor cx, cx
+.fe:
+    cmp cx, 3
+    jae .fnul
+    push bx
+    mov bx, si
+    add bx, cx
+    mov al, [es:bx + 8]
+    pop bx
+    cmp al, ' '
+    je .fnul
+    mov [di], al
+    inc di
+    inc cx
+    jmp .fe
+.fnul:
+    mov byte [di], 0
+
+    ; Zero caller 318-byte WIN32_FIND_DATA at lfn_fd_seg:lfn_fd_off
+    mov ax, [lfn_fd_seg]
+    mov es, ax
+    mov di, [lfn_fd_off]
+    push di
+    mov cx, 159
+    xor ax, ax
+    rep stosw
+    pop di
+
+    xor ah, ah
+    mov al, [ff_tmp_attr]
+    mov [es:di + 0x00], ax
+    mov ax, [ff_tmp_time]
+    mov [es:di + 0x14], ax
+    mov ax, [ff_tmp_date]
+    mov [es:di + 0x16], ax
+    mov ax, [ff_tmp_size]
+    mov [es:di + 0x20], ax
+    mov ax, [ff_tmp_size + 2]
+    mov [es:di + 0x22], ax
+
+    ; cFileName (+0x2C): use lfn_buf if valid LFN, else ff_name_buf
+    push di
+    add di, 0x2C
+    cmp byte [lfn_tmp_ok], 0
+    je .use_sfn
+    mov si, lfn_buf
+    jmp .cp_long
+.use_sfn:
+    mov si, ff_name_buf
+.cp_long:
+    mov cx, 260
+.cpl:
+    lodsb
+    stosb
+    test al, al
+    jz .cpl_done
+    loop .cpl
+.cpl_done:
+    pop di
+
+    ; cAlternateFileName (+0x130): ff_name_buf
+    add di, 0x130
+    mov si, ff_name_buf
+    mov cx, 14
+.cps:
+    lodsb
+    stosb
+    test al, al
+    jz .cps_done
+    loop .cps
+.cps_done:
+    mov byte [lfn_active], 0
+    pop es
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    clc
+    ret
+
+.none:
+    mov byte [lfn_active], 0
+    pop es
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    stc
+    ret
+
 boot_dev:    db 0
+lfn_fsname:  db "FAT12", 0
+lfn_sh_open: db 0
+lfn_tmp_ok:  db 0
+lfn_ff_idx:  dw 0
+lfn_fd_off:  dw 0
+lfn_fd_seg:  dw 0
 verify_flag: db 0
 break_flag:  db 0
 cur_psp:     dw PSP_SEG

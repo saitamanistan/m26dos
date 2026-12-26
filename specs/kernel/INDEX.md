@@ -135,23 +135,23 @@
 
 すべて **Absent**（データ層 `src/fs/vfat_lfn.c` と `DIR` LFN 表示は実装済み、`INT 21h AX=71xxh` ディスパッチは次バッチ）。
 
-| AX | 機能 | 優先度 |
-|---|---|---|
-| `7139h` | LFN ディレクトリ作成 | P0 |
-| `713Ah` | LFN ディレクトリ削除 | P0 |
-| `713Bh` | LFN カレントディレクトリ変更 | P0 |
-| `7141h` | LFN ファイル削除 | P0 |
-| `7143h` | LFN 属性取得/設定 | P0 |
-| `7147h` | LFN カレントディレクトリ取得 | P0 |
-| `714Eh` | LFN `FindFirst` | P0 |
-| `714Fh` | LFN `FindNext` | P0 |
-| `7156h` | LFN リネーム / 移動 | P0 |
-| `7160h` | LFN `Truename` / SFN・LFN 変換 | P0 |
-| `716Ch` | LFN 拡張オープン / 作成 | P0 |
-| `71A0h` | ボリューム情報取得 | P0 |
-| `71A1h` | LFN `FindClose` | P0 |
-| `71A6h` | ハンドルからファイル情報取得 | P1 |
-| `71A7h` | ファイル時刻変換（DOS ⇔ FILETIME） | P1 |
+| AX | 機能 | 優先度 | ステータス |
+|---|---|---|---|
+| `7139h` | LFN ディレクトリ作成 | P0 | Absent |
+| `713Ah` | LFN ディレクトリ削除 | P0 | Absent |
+| `713Bh` | LFN カレントディレクトリ変更 | P0 | **Implemented** |
+| `7141h` | LFN ファイル削除 | P0 | Absent |
+| `7143h` | LFN 属性取得/設定 | P0 | Absent |
+| `7147h` | LFN カレントディレクトリ取得 | P0 | **Implemented** |
+| `714Eh` | LFN `FindFirst` | P0 | **Implemented** |
+| `714Fh` | LFN `FindNext` | P0 | **Implemented** |
+| `7156h` | LFN リネーム / 移動 | P0 | Absent |
+| `7160h` | LFN `Truename` / SFN・LFN 変換 | P0 | Absent |
+| `716Ch` | LFN 拡張オープン / 作成 | P0 | Absent |
+| `71A0h` | ボリューム情報取得 | P0 | **Implemented** |
+| `71A1h` | LFN `FindClose` | P0 | **Implemented** |
+| `71A6h` | ハンドルからファイル情報取得 | P1 | Absent |
+| `71A7h` | ファイル時刻変換（DOS ⇔ FILETIME） | P1 | Absent |
 
 ---
 
