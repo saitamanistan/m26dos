@@ -62,6 +62,7 @@ BOOT_TESTS = [
     "tests/boot/run_set_handles_unicorn.py",
     "tests/boot/run_dpb_unicorn.py",
     "tests/boot/run_psp_unicorn.py",
+    "tests/boot/run_lock_unicorn.py",
     "tests/boot/run_drive_b_unicorn.py",
     "tests/boot/run_drive_path_unicorn.py",
     "tests/boot/run_tmpfile_unicorn.py",
