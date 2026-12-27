@@ -6705,11 +6705,15 @@ print_u32_dec:
 
 read_line:
     xor bx, bx
+    mov byte [rsearch_active], 0
     mov al, [hist_count]
     mov [hist_view], al
 .loop:
     mov ah, 0x07
     int 0x21                    ; AL = ASCII, AH = PC-98 scan code
+    cmp al, 0x12                ; Ctrl+R reverse history search
+    je .ctrl_r
+    mov byte [rsearch_active], 0
     cmp al, 0x0D
     je .done
     cmp al, 0x08
@@ -6739,6 +6743,58 @@ read_line:
 
 .tab:
     call try_tab_complete
+    jmp .loop
+
+.ctrl_r:
+    cmp byte [hist_count], 0
+    je .loop
+    cmp byte [rsearch_active], 1
+    je .rsearch_next
+    ; Capture current typed line into rsearch_pat (up to 31 bytes)
+    push cx
+    push si
+    push di
+    push es
+    push cs
+    pop es
+    mov si, cmd_buf
+    mov di, rsearch_pat
+    mov cx, bx
+    cmp cx, 31
+    jbe .rcp_ok
+    mov cx, 31
+.rcp_ok:
+    rep movsb
+    mov byte [es:di], 0
+    pop es
+    pop di
+    pop si
+    pop cx
+    mov byte [rsearch_active], 1
+    mov al, [hist_count]
+    mov [hist_view], al
+.rsearch_next:
+    ; Scan backward from hist_view - 1 down to 0
+    mov cl, [hist_view]
+.rscan:
+    test cl, cl
+    jz .loop
+    dec cl
+    push cx
+    mov al, cl
+    xor ah, ah
+    mov cl, HIST_STRIDE
+    mul cl
+    mov si, hist_buf
+    add si, ax                  ; SI = hist entry
+    mov di, rsearch_pat         ; DI = needle
+    call substr_ci
+    pop cx
+    jnc .rsearch_hit
+    jmp .rscan
+.rsearch_hit:
+    mov [hist_view], cl
+    call load_hist_entry
     jmp .loop
 
 .bs:
@@ -6780,6 +6836,68 @@ read_line:
     jz .ret
     call save_history
 .ret:
+    ret
+
+; substr_ci: DS:SI = haystack (ASCIIZ), DS:DI = needle (ASCIIZ)
+; Returns CF=0 if needle found in haystack (case-insensitive), CF=1 otherwise.
+substr_ci:
+    push ax
+    push bx
+    push si
+    push di
+    cmp byte [di], 0
+    je .hit                     ; empty needle always matches
+.outer:
+    cmp byte [si], 0
+    je .miss
+    push si
+    push di
+.inner:
+    mov ah, [di]
+    test ah, ah
+    jz .inner_hit
+    mov al, [si]
+    test al, al
+    jz .inner_miss
+    cmp al, 'a'
+    jb .al_ok
+    cmp al, 'z'
+    ja .al_ok
+    sub al, 32
+.al_ok:
+    cmp ah, 'a'
+    jb .ah_ok
+    cmp ah, 'z'
+    ja .ah_ok
+    sub ah, 32
+.ah_ok:
+    cmp al, ah
+    jne .inner_miss
+    inc si
+    inc di
+    jmp .inner
+.inner_hit:
+    pop di
+    pop si
+    jmp .hit
+.inner_miss:
+    pop di
+    pop si
+    inc si
+    jmp .outer
+.hit:
+    pop di
+    pop si
+    pop bx
+    pop ax
+    clc
+    ret
+.miss:
+    pop di
+    pop si
+    pop bx
+    pop ax
+    stc
     ret
 
 erase_current_line:
@@ -11385,6 +11503,8 @@ cur_row:     db 0
 cur_col:     db 0
 hist_count:  db 0
 hist_view:   db 0
+rsearch_active: db 0
+rsearch_pat: times 32 db 0
 arg_ptr:     dw 0
 
 dbcs_table:  db 0x81, 0x9F, 0xE0, 0xFC, 0x00, 0x00
