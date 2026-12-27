@@ -76,7 +76,7 @@ def main() -> int:
     run_nasm(ROOT / "src" / "kernel" / "entry.asm", kernel_bin)
     run_nasm(ROOT / "src" / "shell" / "command.asm", cmd_bin)
     util_bins = []
-    for util in ("mem", "chkdsk", "sys", "format"):
+    for util in ("mem", "chkdsk", "sys", "format", "fdisk"):
         ub = build_dir / f"{util.upper()}.COM"
         run_nasm(ROOT / "src" / "utils" / f"{util}.asm", ub)
         util_bins.append(ub)

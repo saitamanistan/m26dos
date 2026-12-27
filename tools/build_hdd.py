@@ -80,7 +80,7 @@ def main() -> int:
     run_nasm(ROOT / "src" / "kernel" / "entry.asm", kernel_bin)
     run_nasm(ROOT / "src" / "shell" / "command.asm", cmd_bin)
     util_bins = []
-    for util in ("mem", "chkdsk", "sys", "format"):
+    for util in ("mem", "chkdsk", "sys", "format", "fdisk"):
         ub = build_dir / f"{util.upper()}.COM"
         run_nasm(ROOT / "src" / "utils" / f"{util}.asm", ub)
         util_bins.append(ub)
@@ -119,12 +119,17 @@ def main() -> int:
         [sys.executable, args.pc98_disk, "put", str(out_hdi), str(cmd_bin), "/COMMAND.COM"],
         check=True,
     )
+    subprocess.run(
+        [sys.executable, args.pc98_disk, "mkdir", str(out_hdi), "/BIN"],
+        check=True,
+    )
     for ub in util_bins:
         subprocess.run(
-            [sys.executable, args.pc98_disk, "put", str(out_hdi), str(ub), "/" + ub.name],
+            [sys.executable, args.pc98_disk, "put", str(out_hdi), str(ub), "/BIN/" + ub.name],
             check=True,
         )
-    extra_files: list[Path] = []
+    extra_files: list[tuple[Path, str]] = []
+    extra_dirs: list[str] = []
     if not args.no_local_files:
         list_path = Path(args.local_files)
         if list_path.exists():
@@ -136,17 +141,51 @@ def main() -> int:
                 if not p.is_absolute():
                     p = ROOT / p
                 if p.is_dir():
-                    extra_files.extend(sorted(c for c in p.iterdir() if c.is_file()))
+                    dname = "/" + p.name.upper()
+                    if dname not in extra_dirs:
+                        extra_dirs.append(dname)
+                    for c in sorted(c for c in p.iterdir() if c.is_file()):
+                        extra_files.append((c, f"{dname}/{c.name.upper()}"))
                 elif p.is_file():
-                    extra_files.append(p)
+                    extra_files.append((p, "/" + p.name.upper()))
                 else:
                     print(f"WARN: local HDD entry not found, skipping: {line}")
-    extra_files.extend(Path(extra) for extra in args.add_file)
+    for extra in args.add_file:
+        ep = Path(extra)
+        extra_files.append((ep, "/" + ep.name.upper()))
 
-    for extra_path in extra_files:
-        dest_name = "/" + extra_path.name.upper()
+    for dname in extra_dirs:
+        subprocess.run(
+            [sys.executable, args.pc98_disk, "mkdir", str(out_hdi), dname],
+            check=True,
+        )
+
+    for extra_path, dest_name in extra_files:
         subprocess.run(
             [sys.executable, args.pc98_disk, "put", str(out_hdi), str(extra_path), dest_name],
+            check=True,
+        )
+
+    # Auto-generate AUTOEXEC.BAT with PATH including A:\BIN and extra subdirs (e.g. /VZ).
+    existing_dests = {d.upper() for _, d in extra_files}
+    if "/AUTOEXEC.BAT" not in existing_dests:
+        path_entries = ["A:\\", "A:\\BIN"] + ["A:" + d.replace("/", "\\") for d in extra_dirs]
+        autoexec = build_dir / "AUTOEXEC.BAT"
+        autoexec.write_text(
+            "@ECHO OFF\r\nPATH " + ";".join(path_entries) + "\r\n",
+            encoding="ascii",
+        )
+        subprocess.run(
+            [sys.executable, args.pc98_disk, "put", str(out_hdi), str(autoexec), "/AUTOEXEC.BAT"],
+            check=True,
+        )
+
+    # Point MC98.INI EDITOR at A:\VZ\VZ.COM when /VZ/VZ.COM is present.
+    if "/VZ/VZ.COM" in existing_dests and "/MC98.INI" not in existing_dests:
+        mc98_ini = build_dir / "MC98.INI"
+        mc98_ini.write_text("EDITOR=A:\\VZ\\VZ.COM\r\n", encoding="ascii")
+        subprocess.run(
+            [sys.executable, args.pc98_disk, "put", str(out_hdi), str(mc98_ini), "/MC98.INI"],
             check=True,
         )
 

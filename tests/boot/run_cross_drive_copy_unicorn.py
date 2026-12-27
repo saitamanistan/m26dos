@@ -38,8 +38,8 @@ start:
     jc fail_open
     mov [hdl_in], ax
 
-    ; 2) Create A:\DST.BIN (read-write)
-    mov ah, 0x3C
+    ; 2) Create A:\DST.BIN via AH=5Bh (O_CREAT|O_EXCL, like MC98!)
+    mov ah, 0x5B
     xor cx, cx
     mov dx, path_dst
     int 0x21
@@ -107,7 +107,7 @@ start:
     int 0x21
     jc fail_open
     mov [hdl_in], ax
-    mov ah, 0x3C
+    mov ah, 0x5B
     xor cx, cx
     mov dx, path_big_dst
     int 0x21

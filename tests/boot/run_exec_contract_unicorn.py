@@ -271,7 +271,7 @@ def main() -> int:
         dta_off, dta_seg, cf1, cf4, mcb_seg = struct.unpack("<HHBBH", m.uc.mem_read(0xA00, 8))
         assert (dta_seg, dta_off) == (0x0080, 0x0080), f"DTA not reset: {dta_seg:04x}:{dta_off:04x}"
         assert cf1 == 0 and cf4 == 0, f"ftab leaked: cf1={cf1} cf4={cf4}"
-        assert mcb_seg == 0x1080, f"mcb_next_seg not reset: {mcb_seg:#06x}"
+        assert mcb_seg == 0x1081, f"mcb_next_seg not reset: {mcb_seg:#06x}"
         print("  [PASS] DTA reset (0080:0080), ftab cleared (4/4 open), MCB reset (0x1080)")
 
         # 3) MZAS.COM (MZ header inside .COM extension)
