@@ -1127,6 +1127,8 @@ int21_handler:
     je .fn_50
     cmp ah, 0x51
     je .fn_62
+    cmp ah, 0x52
+    je .fn_52
     cmp ah, 0x54
     je .fn_54
     cmp ah, 0x56
@@ -2145,6 +2147,13 @@ int21_handler:
     mov word [cs:last_err_ax], 0x000F
     mov ax, 0x000F
     call iret_set_cf
+    iret
+
+.fn_52:
+    ; Get List of Lists (SYSVARS) -> ES:BX = CS:sysvars_tbl (SPEC-0041)
+    push cs
+    pop es
+    mov bx, sysvars_tbl
     iret
 
 .fn_50:
@@ -8963,6 +8972,17 @@ tn_src_buf: times 128 db 0
 tn_seg_buf: times 64 db 0
 cur_drive:   db 0
 indos_flag:  db 0
+sysvars_mcb_ptr: dw PSP_SEG     ; [ES:BX - 2] = first MCB segment
+sysvars_tbl:
+    times 0x20 db 0             ; +0x00..+0x1F (DPB/SFT/CDS pointers reserved)
+    db 2                        ; +0x20: number of block devices (A:/B:)
+    db 2                        ; +0x21: LASTDRIVE
+    ; +0x22: NUL device header (18 bytes)
+    dw 0xFFFF, 0xFFFF           ; next device pointer
+    dw 0x8004                   ; attributes (char device | NUL)
+    dw 0x0000                   ; strategy offset
+    dw 0x0000                   ; interrupt offset
+    db "NUL     "               ; 8-byte device name
 hdl_saved_drv:    db 0
 hdl_drv_switched: db 0
 flush_err:        db 0
