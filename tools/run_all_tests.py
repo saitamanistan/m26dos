@@ -35,6 +35,7 @@ BOOT_TESTS = [
     "tests/boot/run_exe_kanji_unicorn.py",
     "tests/boot/run_int21_batch_unicorn.py",
     "tests/boot/run_write_ops_unicorn.py",
+    "tests/boot/run_write_trunc_unicorn.py",
     "tests/boot/run_lfn_api_unicorn.py",
     "tests/boot/run_dos33c_rest_unicorn.py",
     "tests/boot/run_jp_filename_unicorn.py",

@@ -1558,12 +1558,60 @@ int21_handler:
 
     mov word [read_total], 0
     test cx, cx
-    jz .fn40_done
+    jnz .fn40_nonzero
 
+    ; CX=0: truncate file at current pos_lo (MS-DOS AH=40h contract)
+    call load_fat_and_root
+    jc .fn40_ioerr
+    mov ax, [si + 8]            ; pos_lo
+    mov [si + 6], ax            ; size_lo = pos_lo
+    test ax, ax
+    jnz .fn40_trunc_mid
+    ; pos_lo == 0: free entire chain and clear first/curr cluster
+    mov ax, [si + 2]
+    call free_fat12_chain
+    mov word [si + 2], 0
+    mov word [si + 4], 0
+    mov bx, [si + 10]
+    cmp bx, 192
+    jae .fn40_sync
+    push es
+    mov dx, ROOT_SEG
+    mov es, dx
+    mov cl, 5
+    shl bx, cl
+    mov word [es:bx + 26], 0
+    pop es
+    jmp .fn40_sync
+.fn40_trunc_mid:
+    ; pos_lo > 0: free clusters strictly after curr_cluster and mark EOC
+    mov ax, [si + 4]
+    cmp ax, 2
+    jb .fn40_sync
+    call is_eoc_cluster
+    jc .fn40_sync
+    push ax
+    call next_fat12_cluster
+    cmp ax, 2
+    jb .fn40_trunc_eoc
+    call is_eoc_cluster
+    jc .fn40_trunc_eoc
+    call free_fat12_chain
+.fn40_trunc_eoc:
+    pop ax
+    mov dx, 0x0FFF
+    call is_cur_fat16
+    jne .fn40_trunc_mark
+    mov dx, 0xFFFF
+.fn40_trunc_mark:
+    call set_fat12_cluster
+    jmp .fn40_sync
+
+.fn40_nonzero:
     push cx
     call load_fat_and_root
     pop cx
-    jc .fn40_bad
+    jc .fn40_ioerr
 
 .fn40_loop:
     test cx, cx
@@ -1712,6 +1760,7 @@ int21_handler:
     cmp byte [cs:hdl_drv_switched], 1
     jne .fn40_no_flush
     call flush_dirty_meta
+    jc .fn40_ioerr
 .fn40_no_flush:
     call restore_hdl_drv
     mov ax, [read_total]
@@ -1723,6 +1772,19 @@ int21_handler:
     pop cx
     pop bx
     call iret_clr_cf
+    iret
+.fn40_ioerr:
+    call restore_hdl_drv
+    mov word [last_err_ax], 0x0005
+    mov ax, 0x0005
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
     iret
 .fn40_bad:
     mov word [last_err_ax], 0x0006
@@ -6816,6 +6878,7 @@ mark_root_dirty_idx:
     ret
 
 ; flush_dirty_meta: write ONLY dirty sectors in fat_dirty_mask & root_dirty_mask
+; Returns CF=1 if any sector write failed, CF=0 otherwise.
 flush_dirty_meta:
     push ax
     push bx
@@ -6823,10 +6886,13 @@ flush_dirty_meta:
     push dx
     push si
     push di
+    mov byte [cs:flush_err], 0
     ; Flush dirty FAT sectors (FAT1 + FAT2)
     call is_cur_fat16
     jne .fat_loop_init
     call flush_hdd_fat_sec
+    jnc .root_start
+    mov byte [cs:flush_err], 1
     jmp .root_start
 .fat_loop_init:
     xor si, si                  ; sector index 0..7
@@ -6855,11 +6921,16 @@ flush_dirty_meta:
     pop ax
     mov cx, 1
     call fd_write_sectors
+    jnc .fat_fd2
+    mov byte [cs:flush_err], 1
+.fat_fd2:
     ; FAT2 sector si
     mov ax, 3
     add ax, si
     mov cx, 1
     call fd_write_sectors
+    jnc .fat_next
+    mov byte [cs:flush_err], 1
     jmp .fat_next
 .fat_hdd:
     mov ax, [cs:disk_fat_lba]
@@ -6873,10 +6944,15 @@ flush_dirty_meta:
     pop ax
     mov cx, 1
     call fd_write_sectors
+    jnc .fat_hdd2
+    mov byte [cs:flush_err], 1
+.fat_hdd2:
     mov ax, [cs:disk_fat2_lba]
     add ax, si
     mov cx, 1
     call fd_write_sectors
+    jnc .fat_next
+    mov byte [cs:flush_err], 1
 .fat_next:
     inc si
     jmp .fat_loop
@@ -6905,6 +6981,8 @@ flush_dirty_meta:
     pop ax
     mov cx, 1
     call fd_write_sectors
+    jnc .root_next
+    mov byte [cs:flush_err], 1
     jmp .root_next
 .root_hdd:
     mov ax, [cs:disk_root_lba]
@@ -6918,12 +6996,21 @@ flush_dirty_meta:
     pop ax
     mov cx, 1
     call fd_write_sectors
+    jnc .root_next
+    mov byte [cs:flush_err], 1
 .root_next:
     inc si
     jmp .root_loop
 
 .all_done:
     mov word [cs:root_dirty_mask], 0
+    cmp byte [cs:flush_err], 0
+    je .all_ok
+    stc
+    jmp .all_ret
+.all_ok:
+    clc
+.all_ret:
     pop di
     pop si
     pop dx
@@ -8329,6 +8416,7 @@ kern_ss:     dw 0x9B00
 cur_drive:   db 0
 hdl_saved_drv:    db 0
 hdl_drv_switched: db 0
+flush_err:        db 0
 dir_saved_drv: db 0
 path_saved_drv: db 0
 path_drv_switched: db 0
