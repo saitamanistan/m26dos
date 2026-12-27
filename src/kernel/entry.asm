@@ -1830,6 +1830,70 @@ int21_handler:
 .fn40_loop:
     test cx, cx
     jz .fn40_sync
+    ; If pos_lo > 0 is at an exact cluster boundary, ensure curr_cluster
+    ; points to cluster index (pos_lo / cluster_bytes), allocating if needed.
+    mov ax, [si + 8]
+    test ax, ax
+    jz .fn40_check_first
+    push cx
+    call get_cluster_bytes
+    mov bx, ax
+    dec bx
+    test [si + 8], bx
+    jnz .fn40_pos_ok
+    ; target cluster index = pos_lo / cluster_bytes
+    push dx
+    mov bx, ax                  ; BX = cluster_bytes
+    mov ax, [si + 8]
+    xor dx, dx
+    div bx
+    mov cx, ax                  ; CX = hops from first_cluster
+    pop dx
+    mov ax, [si + 2]            ; AX = first_cluster
+    cmp ax, 2
+    jb .fn40_pos_ok
+    xor bx, bx                  ; BX = prev cluster
+.fn40_walk_cl:
+    test cx, cx
+    jz .fn40_walk_done
+    mov bx, ax
+    push bx
+    push cx
+    call next_fat12_cluster
+    pop cx
+    pop bx
+    dec cx
+    cmp ax, 2
+    jb .fn40_walk_alloc
+    call is_eoc_cluster
+    jc .fn40_walk_alloc
+    jmp .fn40_walk_cl
+.fn40_walk_alloc:
+    push bx
+    push cx
+    call alloc_free_cluster
+    pop cx
+    pop bx
+    jc .fn40_walk_fail
+    push ax
+    push cx
+    mov dx, ax
+    mov ax, bx
+    call set_fat12_cluster
+    pop cx
+    pop ax
+    test cx, cx
+    jnz .fn40_walk_cl
+.fn40_walk_done:
+    mov [si + 4], ax
+    pop cx
+    jmp .fn40_have_cl
+.fn40_walk_fail:
+    pop cx
+    jmp .fn40_sync
+.fn40_pos_ok:
+    pop cx
+.fn40_check_first:
     ; Ensure curr_cluster is allocated
     mov ax, [si + 4]
     cmp ax, 2
@@ -7044,6 +7108,27 @@ load_fat_and_root:
     clc
     ret
 .reload:
+    ; Flush any dirty FAT/ROOT metadata belonging to the previously cached drive
+    cmp byte [cs:fat_root_cached_drv], 0xFF
+    je .do_reload
+    cmp byte [cs:fat_dirty_mask], 0
+    jne .flush_prev
+    cmp word [cs:root_dirty_mask], 0
+    jne .flush_prev
+    cmp byte [cs:hdd_fat_sec_dirty], 0
+    je .do_reload
+.flush_prev:
+    push ax
+    mov al, [cs:cur_drive]
+    push ax
+    mov al, [cs:fat_root_cached_drv]
+    mov [cs:cur_drive], al
+    call flush_dirty_meta
+    pop ax
+    mov [cs:cur_drive], al
+    pop ax
+    jc .err
+.do_reload:
     mov byte [cs:fat_root_cached_drv], 0xFF
     mov byte [cs:fat_dirty_mask], 0
     mov word [cs:root_dirty_mask], 0
@@ -9570,6 +9655,8 @@ switch_to_hdl_drv:
     cmp byte [cs:fat_dirty_mask], 0
     jne .flush
     cmp word [cs:root_dirty_mask], 0
+    jne .flush
+    cmp byte [cs:hdd_fat_sec_dirty], 0
     je .no_flush
 .flush:
     call flush_dirty_meta
