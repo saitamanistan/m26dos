@@ -9,7 +9,8 @@
 
 - **P0 (M1 必須)** / **P1 (VZ・MC98)** / **P2 (3.3 互換)** / **M2+ (6.2 目標)**
 - **Implemented**: テスト（Green）済み
-- **Stub**: 最小動作・固定値または部分実装
+- **Partial**: 基本動作するが、制約・未対応サブ機能あり（備考に詳細）
+- **Stub**: 最小動作・固定値または no-op
 - **Absent**: 未実装
 
 ---
@@ -43,7 +44,9 @@
 | `00h` | プログラム終了 | P0 | **Implemented** | `INT 20h` 相当 |
 | `01h` | エコー付き文字入力 | P0 | **Implemented** | |
 | `02h` | 1 文字出力 | P0 | **Implemented** | Shift_JIS 漢字対応 |
-| `05h` | プリンタ出力 | P2 | **Implemented** | PC-98 `INT 1Ah AH=01h` 連携（`spec-21-kernel-rest.md`） |
+| `03h` | AUX（RS-232C）1 文字入力 | P2 | Absent | |
+| `04h` | AUX（RS-232C）1 文字出力 | P2 | Absent | |
+| `05h` | プリンタ出力 | P2 | **Partial** | ポート `42h` bit2 READY 時のみ PC-98 `INT 1Ah AH=30h` 呼出（`spec-21-kernel-rest.md`） |
 | `06h` | 直接コンソール入出力 | P0 | **Implemented** | `DL=FFh` 入力 / 他出力 |
 | `07h` | 直接文字入力（エコーなし） | P0 | **Implemented** | |
 | `08h` | 文字入力（エコーなし） | P0 | **Implemented** | |
@@ -60,12 +63,13 @@
 | `0Eh` | カレントドライブ選択 | P0 | **Implemented** | |
 | `19h` | カレントドライブ取得 | P0 | **Implemented** | |
 | `1Ah` | DTA 設定 | P0 | **Implemented** | `spec-21-find-dta.md` |
-| `1Bh` | カレントドライブ割当情報 | P2 | **Implemented** | `AL=1, CX=1024, DX=1221, DS:BX->0xFE` |
-| `1Ch` | 指定ドライブ割当情報 | P2 | **Implemented** | 同上 |
+| `1Bh` | カレントドライブ割当情報 | P2 | **Implemented** | 動的 BPB 返却（HDD/2HD、PR #30） |
+| `1Ch` | 指定ドライブ割当情報 | P2 | **Implemented** | `DL`=0:既定/1:`A:`/2:`B:`/>=3:`0FFh`（PR #30） |
 | `1Fh` | カレントドライブ DPB 取得 | P2 | Absent | `UNVERIFIED`: 内部構造互換範囲 |
 | `2Fh` | DTA 取得 | P0 | **Implemented** | |
 | `32h` | 指定ドライブ DPB 取得 | P2 | Absent | |
 | `36h` | ディスク空き容量取得 | P1 | **Implemented** | FAT1 から動的計算 |
+| `53h` | BPB → DPB 変換 | P2 | Absent | |
 | `0Fh`〜`17h`, `21h`〜`24h`, `27h`〜`29h` | FCB ファイル操作群 | P2 | Absent | |
 
 ### 2.3 割り込みベクタ・日付・時刻・システム情報
@@ -74,19 +78,25 @@
 |---|---|---|---|---|
 | `25h` | 割り込みベクタ設定 | P0 | **Implemented** | |
 | `2Ah` | 日付取得 | P0 | **Implemented** | PC-98 `INT 1Ch AH=00h` RTC 連携（`spec-21-rtc.md`） |
-| `2Bh` | 日付設定 | P2 | **Implemented** | 範囲検証 (`AL=00h`/`FFh`) |
+| `2Bh` | 日付設定 | P2 | **Stub** | 範囲検証 (`AL=00h`/`FFh`) のみ（RTC/時計未更新） |
 | `2Ch` | 時刻取得 | P0 | **Implemented** | PC-98 `INT 1Ch AH=00h` RTC 連携（`spec-21-rtc.md`） |
-| `2Dh` | 時刻設定 | P2 | **Implemented** | 範囲検証 (`AL=00h`/`FFh`) |
+| `2Dh` | 時刻設定 | P2 | **Stub** | 範囲検証 (`AL=00h`/`FFh`) のみ（RTC/時計未更新） |
 | `2Eh` | ベリファイフラグ設定 | P2 | **Implemented** | |
-| `30h` | DOS バージョン取得 | P0 | **Implemented** | `3.30`（PC-98 OEM `BH` 値は `UNVERIFIED`） |
+| `30h` | DOS バージョン取得 | P0 | **Partial** | `3.30`（PC-98 OEM `BH` 値は `UNVERIFIED`） |
 | `33h` | `Ctrl+Break` / True Ver (`00h/01h/06h`) | P1 | **Implemented** | |
+| `34h` | InDOS フラグ取得 | P2 | **Partial** | `ES:BX` 返却・DOS 外 `0`（PR #31、再入カウンタ増減は未拡張） |
 | `35h` | 割り込みベクタ取得 | P0 | **Implemented** | |
 | `3700h` | `SWITCHAR` 取得 | P1 | **Implemented** | `DL='/'` |
-| `38h` | 国別情報取得 | P1 | **Stub** | `BX=81`（テーブル各項目は `UNVERIFIED`） |
+| `38h` | 国別情報取得 | P1 | **Stub** | 34B ゼロ埋め + `BX=81`（テーブル各項目は `UNVERIFIED`） |
+| `52h` | List of Lists (`SYSVARS`) 取得 | P2 | Absent | 内部構造 |
 | `54h` | ベリファイフラグ取得 | P2 | **Implemented** | |
-| `59h` | 拡張エラー情報取得 | P1 | **Implemented** | `last_err_ax` 返却 |
+| `59h` | 拡張エラー情報取得 | P1 | **Partial** | `last_err_ax` 返却（`BH=1, BL=1, CH=1` 固定） |
+| `5Dh`〜`5Fh`, `64h` | サーバ / ネットワーク / 外部イベント待機 | P2 | Absent | |
 | `6300h` | **DBCS リードバイトテーブル** | **P0** | **Implemented** | CP932: `81-9F, E0-FC` |
+| `65h` | 拡張国別情報取得 | P2 | Absent | |
 | `6601h` | コードページ取得 | P1 | **Implemented** | `932` (CP932) |
+| `6602h` | コードページ設定 | P2 | Absent | |
+| `67h` | 最大ハンドル数設定 | P2 | Absent | `FTAB_SLOTS=16`（最大ハンドル 20）固定 |
 
 ### 2.4 ディレクトリ・ハンドルファイル操作
 
@@ -95,41 +105,43 @@
 | `39h` | ディレクトリ作成 (`MKDIR`) | P0 | **Implemented** | `.`/`..` 初期化・`attr=10h`・同期 |
 | `3Ah` | ディレクトリ削除 (`RMDIR`) | P0 | **Implemented** | `attr=10h` 確認・クラスタ解放・同期 |
 | `3Bh` | カレントディレクトリ変更 (`CHDIR`) | P0 | **Implemented** | ルート/既存ディレクトリ検証 |
-| `3Ch` | ファイル作成 (`CREAT`) | P0 | **Implemented** | 既存切詰・新規確保・FAT1/2/ROOT 同期 |
-| `3Dh` | ファイルオープン (`OPEN`) | P0 | **Implemented** | 読込専用・パスプレフィックス除去対応 |
-| `3Eh` | ファイルクローズ (`CLOSE`) | P0 | **Implemented** | |
-| `3Fh` | ファイル読み取り (`READ`) | P0 | **Implemented** | FAT12 クラスタ横断読込 |
-| `40h` | ファイル書き込み (`WRITE`) | P0 | **Implemented** | `CON` 出力 + FAT12 クラスタ確保・書込 |
-| `41h` | ファイル削除 (`UNLINK`) | P0 | **Implemented** | `0xE5` + FAT12 チェーン解放 |
-| `42h` | ファイルポインタ移動 (`LSEEK`) | P0 | **Implemented** | `SET`/`CUR`/`END` |
+| `3Ch` | ファイル作成 (`CREAT`) | P0 | **Partial** | サブディレクトリ未解決（ルート扱い）・`flush_dirty_meta` は `CF` 返却対応（PR #29） |
+| `3Dh` | ファイルオープン (`OPEN`) | P0 | **Partial** | サブディレクトリ未解決・アクセスモード `AL` 未検証 |
+| `3Eh` | ファイルクローズ (`CLOSE`) | P0 | **Implemented** | ハンドル単位ドライブ対応済（PR #4） |
+| `3Fh` | ファイル読み取り (`READ`) | P0 | **Implemented** | FAT12/16 クラスタ横断・ハンドル単位ドライブ対応済 |
+| `40h` | ファイル書き込み (`WRITE`) | P0 | **Implemented** | `CX=0` 切詰・`flush_dirty_meta` `CF` 伝搬対応済（PR #29） |
+| `41h` | ファイル削除 (`UNLINK`) | P0 | **Partial** | ルートのみ（サブディレクトリ未対応） |
+| `42h` | ファイルポインタ移動 (`LSEEK`) | P0 | **Implemented** | 動的クラスタサイズ対応済（PR #28） |
 | `43h` | ファイル属性取得/設定 (`CHMOD`) | P0 | **Implemented** | `4300h`/`4301h` (`spec-21-attr-tmp.md`, `DOSCHK4`) |
-| `44h` | デバイス `IOCTL` | P1 | **Stub** | `4400h` CON/Disk 判定 |
-| `45h` | ハンドル複製 (`DUP`) | P1 | **Implemented** | 最小検証 (`0..8`) |
-| `46h` | ハンドル強制複製 (`DUP2`) | P1 | **Implemented** | 最小検証 (`0..8`) |
-| `47h` | カレントディレクトリ取得 | P0 | **Implemented** | ルート `""` |
-| `4Eh` | ファイル検索開始 (`FindFirst`) | P0 | **Implemented** | ワイルドカード・43B FindData |
+| `44h` | デバイス `IOCTL` | P1 | **Stub** | `4400h` CON/Disk 判定のみ（他サブ機能 no-op `CF=0`） |
+| `45h` | ハンドル複製 (`DUP`) | P1 | **Implemented** | `ftab` 12B 実複製・新ハンドル返却（PR #34） |
+| `46h` | ハンドル強制複製 (`DUP2`) | P1 | **Partial** | `ftab` 12B 実複製対応（PR #34、標準ハンドル `0..4` リダイレクト未拡張） |
+| `47h` | カレントディレクトリ取得 | P0 | **Implemented** | |
+| `4Eh` | ファイル検索開始 (`FindFirst`) | P0 | **Implemented** | サブディレクトリ・ドライブプレフィックス対応 |
 | `4Fh` | ファイル検索継続 (`FindNext`) | P0 | **Implemented** | |
-| `56h` | ファイル名変更 (`RENAME`) | P0 | **Implemented** | SFN 置換 + ROOT 同期 |
-| `57h` | ファイル日時取得/設定 | P1 | **Stub** | `5700h` 固定 `0` |
-| `5Ah` | 一時ファイル作成 | P2 | **Implemented** | `spec-21-attr-tmp.md` (`DOSCHK4`) |
-| `5Bh` | 新規ファイル作成（排他） | P2 | **Implemented** | 既存時 `AX=0050h, CF=1` |
-| `5Ch` | レコードロック | P2 | **Implemented** | 単一タスク最小契約（`spec-21-kernel-rest.md`） |
-| `60h` | パス正規化 (`TRUENAME`) | P1 | **Stub** | `"A:\<NAME>"` |
-| `68h` | `FFLUSH` | P1 | **Implemented** | |
+| `56h` | ファイル名変更 (`RENAME`) | P0 | **Partial** | ルート SFN 置換のみ（サブディレクトリ間移動・ディレクトリ指定非対応） |
+| `57h` | ファイル日時取得/設定 | P1 | **Implemented** | `5700h`/`5701h` ディレクトリエントリ `+22/+24` 読み書き（PR #33） |
+| `5Ah` | 一時ファイル作成 | P2 | **Partial** | 内部で `5Bh`→`3Ch` を呼ぶためサブディレクトリ未解決を継承 |
+| `5Bh` | 新規ファイル作成（排他） | P2 | **Partial** | 既存時 `AX=0050h, CF=1`。サブディレクトリ未解決 |
+| `5Ch` | レコードロック | P2 | **Stub** | 単一タスク no-op（範囲検証のみ、`spec-21-kernel-rest.md`） |
+| `60h` | パス正規化 (`TRUENAME`) | P1 | **Implemented** | ドライブ/CWD/`.`/`..`/DBCS 保護（PR #32） |
+| `68h` | `FFLUSH` | P1 | **Implemented** | ハンドル単位ドライブ対応済（PR #4） |
 
 ### 2.5 メモリ管理・プロセス制御
 
 | AH/AX | 機能 | 優先度 | ステータス | 備考 |
 |---|---|---|---|---|
+| `26h` | 新規 PSP 作成 | P2 | Absent | |
 | `31h` | 常駐終了 (`KEEP`) | P1 | **Implemented** | `spec-21-tsr.md` (`run_tsr_unicorn.py`) |
 | `48h` | メモリ確保 (MCB) | P0 | **Implemented** | `jc` 16bit 桁あふれ防止済み（`DOSCHK`） |
-| `49h` | メモリ解放 (MCB) | P0 | **Stub** | no-op 成功 |
+| `49h` | メモリ解放 (MCB) | P0 | **Stub** | no-op 成功（解放されない） |
 | `4Ah` | メモリサイズ変更 (MCB) | P0 | **Implemented** | `jc` 16bit 桁あふれ防止済み（`DOSCHK2`） |
-| `4Bh` | プログラム実行 (`EXEC`) | P0 | **Implemented** | `AX=4B00h` 子 `.COM` / MZ `.EXE` + `AH=4Dh` 復帰（`spec-21-exec-api.md`, `spec-21-exec-exe.md`） |
+| `4Bh` | プログラム実行 (`EXEC`) | P0 | **Partial** | `AX=4B00h` のみ（`AL=01h`/`03h` 未実装） |
 | `4Ch` | 終了コード付き終了 (`EXIT`) | P0 | **Implemented** | |
 | `4Dh` | 終了コード取得 | P0 | **Implemented** | |
 | `50h` | カレント PSP 設定 | P1 | **Implemented** | |
 | `51h` / `62h` | カレント PSP 取得 | P0 | **Implemented** | |
+| `55h` | 子 PSP 作成 | P2 | Absent | |
 | `58h` | メモリ確保戦略取得/設定 | P1 | **Implemented** | `00h`/`01h` |
 
 ---
