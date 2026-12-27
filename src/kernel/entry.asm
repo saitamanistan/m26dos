@@ -1151,8 +1151,12 @@ int21_handler:
     je .fn_62
     cmp ax, 0x6300
     je .fn_6300
+    cmp ah, 0x65
+    je .fn_65
     cmp ax, 0x6601
     je .fn_6601
+    cmp ax, 0x6602
+    je .fn_6602
     cmp ah, 0x68
     je .fn_68
     cmp ah, 0x71
@@ -3460,10 +3464,63 @@ int21_handler:
     call iret_set_cf
     iret
 
+.fn_65:
+    ; Get Extended Country Info (AL=01h, SPEC-0043)
+    cmp al, 0x01
+    jne .fn65_bad
+    push ax
+    push bx
+    push si
+    push di
+    push ds
+    push cs
+    pop ds
+    ; Cap output length CX to 41 bytes
+    cmp cx, 41
+    jbe .fn65_len_ok
+    mov cx, 41
+.fn65_len_ok:
+    mov [ext_cntry_cp], ax      ; temp save unused
+    push cx
+    ; Build 41-byte image in ext_cntry_buf
+    mov word [ext_cntry_cp_val], 0
+    mov ax, [cur_cp]
+    mov [ext_cntry_cp_val], ax
+    mov si, ext_cntry_buf
+    rep movsb
+    pop cx
+    pop ds
+    pop di
+    pop si
+    pop bx
+    pop ax
+    call iret_clr_cf
+    iret
+.fn65_bad:
+    mov word [cs:last_err_ax], 0x0001
+    mov ax, 0x0001
+    call iret_set_cf
+    iret
+
 .fn_6601:
-    ; Get Global Code Page -> CP932 (Japanese Shift_JIS)
-    mov bx, 932
-    mov dx, 932
+    ; Get Global Code Page -> cur_cp (default 932)
+    mov bx, [cs:cur_cp]
+    mov dx, bx
+    call iret_clr_cf
+    iret
+
+.fn_6602:
+    ; Set Global Code Page (932 or 437)
+    cmp bx, 932
+    je .fn6602_ok
+    cmp bx, 437
+    je .fn6602_ok
+    mov word [cs:last_err_ax], 0x0001
+    mov ax, 0x0001
+    call iret_set_cf
+    iret
+.fn6602_ok:
+    mov [cs:cur_cp], bx
     call iret_clr_cf
     iret
 
@@ -9043,6 +9100,14 @@ tn_src_buf: times 128 db 0
 tn_seg_buf: times 64 db 0
 cur_drive:   db 0
 indos_flag:  db 0
+cur_cp:     dw 932
+ext_cntry_cp: dw 0
+ext_cntry_buf:
+    db 1                        ; +0: info ID (01h = general)
+    dw 38                       ; +1: length following
+    dw 81                       ; +3: country code (Japan)
+ext_cntry_cp_val:
+    dw 932                      ; +5: active code page
 country_info_jp:
     dw 2                        ; +0x00: date format (YY/MM/DD)
     db '\', 0, 0, 0, 0          ; +0x02: currency symbol
