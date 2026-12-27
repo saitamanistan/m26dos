@@ -4478,24 +4478,88 @@ int21_handler:
 
 .fn_4a:
     ; Resize memory block: ES=block seg, BX=new size in paragraphs
-    ; Update bump watermark if resizing the main PSP block (0060h).
+    ; Handles current PSP (cur_psp / PSP_SEG) and mcb_alloc_tab entries (Issue #71).
     push ax
+    push cx
+    push dx
+    push si
     mov ax, es
+    cmp ax, [cs:cur_psp]
+    je .fn_4a_psp
     cmp ax, PSP_SEG
-    jne .fn_4a_ok
+    je .fn_4a_psp
+    ; Search active entries in mcb_alloc_tab (16 * 5 bytes)
+    mov si, mcb_alloc_tab
+    mov cx, 16
+.fn_4a_find:
+    cmp byte [cs:si + 4], 1
+    jne .fn_4a_fnext
+    cmp [cs:si], ax
+    jne .fn_4a_fnext
+    ; Found live allocation: check if at tail (seg + old_paras == mcb_next_seg)
+    mov dx, [cs:si + 2]         ; DX = old_paras
+    push ax
+    add ax, dx
+    cmp ax, [cs:mcb_next_seg]
+    pop ax
+    je .fn_4a_tail
+    ; Non-tail block: cannot grow past adjacent allocation
+    cmp bx, dx
+    jbe .fn_4a_ok
+    mov bx, dx                  ; BX = max available (current size)
+    jmp .fn_4a_err_oom
+.fn_4a_tail:
+    add ax, bx
+    jc .fn_4a_oom
+    cmp ax, [cs:mcb_limit_seg]
+    ja .fn_4a_oom
+    mov [cs:si + 2], bx
+    mov [cs:mcb_next_seg], ax
+    jmp .fn_4a_ok
+.fn_4a_fnext:
+    add si, 5
+    loop .fn_4a_find
+    ; Unknown segment: still reject requests exceeding mcb_limit_seg (e.g. BX=FFFFh)
+    add ax, bx
+    jc .fn_4a_oom
+    cmp ax, [cs:mcb_limit_seg]
+    ja .fn_4a_oom
+    jmp .fn_4a_ok
+.fn_4a_psp:
     add ax, bx
     jc .fn_4a_oom
     cmp ax, [cs:mcb_limit_seg]
     ja .fn_4a_oom
     mov [cs:mcb_next_seg], ax
+    ; Update MCB header size word at (ES - 1):0003h if ES > 0
+    mov ax, es
+    test ax, ax
+    jz .fn_4a_ok
+    push es
+    dec ax
+    mov es, ax
+    mov [es:0x03], bx
+    pop es
 .fn_4a_ok:
+    pop si
+    pop dx
+    pop cx
     pop ax
     call iret_clr_cf
     iret
 .fn_4a_oom:
-    mov bx, [cs:mcb_limit_seg]
     mov ax, es
+    cmp ax, [cs:mcb_limit_seg]
+    jae .fn_4a_oom_zero
+    mov bx, [cs:mcb_limit_seg]
     sub bx, ax
+    jmp .fn_4a_err_oom
+.fn_4a_oom_zero:
+    xor bx, bx
+.fn_4a_err_oom:
+    pop si
+    pop dx
+    pop cx
     pop ax
     mov ax, 0x0008
     call iret_set_cf
@@ -4862,12 +4926,8 @@ int21_handler:
     loop .fn_4b_mz_rel
 .fn_4b_mz_rel_done:
     pop ds
+    call calc_mz_mcb_next
     pop es
-    mov ax, [exec_seg]
-    cmp ax, [mcb_limit_seg]
-    jbe .fn_4b_mz_mcb_ok
-    mov ax, [mcb_limit_seg]
-.fn_4b_mz_mcb_ok:
     mov [mcb_next_seg], ax
     cli
     mov ds, bx
@@ -9097,6 +9157,10 @@ reset_proc_state:
     mov cx, FTAB_SLOTS * 3      ; ftab_dir_cl + ftab_size_hi + ftab_pos_hi
     xor ax, ax
     rep stosw
+    mov di, mcb_alloc_tab
+    mov cx, 16 * 5
+    xor al, al
+    rep stosb
     mov word [tmp_cache_cl], 0
     mov ax, [cur_base_psp]
     mov [dta_seg], ax
@@ -9270,8 +9334,12 @@ try_exec_exe:
     call copy_psp_cmdline
     pop es
 
-    ; Reset bump allocator above loaded EXE
-    mov ax, [exec_seg]
+    ; Reset bump allocator above loaded EXE, e_minalloc, and initial stack (Issue #71)
+    push es
+    mov ax, PSP_SEG + 0x10
+    mov es, ax
+    call calc_mz_mcb_next
+    pop es
     mov [mcb_next_seg], ax
 
     ; Jump to (exe_cs:exe_ip) with DS=ES=PSP_SEG, SS:SP=(exe_ss:exe_sp)
@@ -10034,6 +10102,54 @@ get_cluster_paras:
 .fdd:
     mov ax, 0x40
     pop cx
+    ret
+
+; calc_mz_mcb_next: ES = MZ load_base, CS:exec_seg/exe_ss/exe_sp/mcb_limit_seg set
+; Returns AX = clamp(max(exec_seg, exec_seg + e_minalloc, exe_ss + ceil(exe_sp/16)), mcb_limit_seg)
+calc_mz_mcb_next:
+    push bx
+    push cx
+    mov ax, [cs:exec_seg]
+    mov cx, [cs:mcb_limit_seg]
+    cmp ax, cx
+    jbe .base_ok
+    mov ax, cx
+.base_ok:
+    ; exec_seg + e_minalloc
+    mov bx, [cs:exec_seg]
+    add bx, [es:0x0A]           ; e_minalloc
+    jc .use_limit
+    cmp bx, cx
+    ja .use_limit
+    cmp bx, ax
+    jbe .chk_stk
+    mov ax, bx
+.chk_stk:
+    ; exe_ss + ceil(exe_sp / 16)
+    mov bx, [cs:exe_sp]
+    add bx, 15
+    jnc .sp_shr
+    mov bx, 0x1000              ; full 64 KiB if SP >= FFF1h
+    jmp .sp_add_ss
+.sp_shr:
+    push cx
+    mov cl, 4
+    shr bx, cl
+    pop cx
+.sp_add_ss:
+    add bx, [cs:exe_ss]
+    jc .use_limit
+    cmp bx, cx
+    ja .use_limit
+    cmp bx, ax
+    jbe .done
+    mov ax, bx
+    jmp .done
+.use_limit:
+    mov ax, cx
+.done:
+    pop cx
+    pop bx
     ret
 
 ; validate_mz_image: ES = load_base, AX = loaded_paras -> CF=0 valid, CF=1 truncated/invalid

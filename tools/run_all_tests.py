@@ -56,6 +56,7 @@ BOOT_TESTS = [
     "tests/boot/run_file_datetime_unicorn.py",
     "tests/boot/run_dup_unicorn.py",
     "tests/boot/run_mcb_free_unicorn.py",
+    "tests/boot/run_mz_mcb_unicorn.py",
     "tests/boot/run_ioctl_unicorn.py",
     "tests/boot/run_sysvars_unicorn.py",
     "tests/boot/run_datetime_set_unicorn.py",
