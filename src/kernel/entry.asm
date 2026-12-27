@@ -3998,12 +3998,73 @@ int21_handler:
     iret
 
 .fn_45:
-    ; DUP: BX = handle (0..FTAB_MAX_HDL)
+    ; DUP: BX = handle (0..FTAB_MAX_HDL) -> AX = new duplicated handle
     cmp bx, FTAB_MAX_HDL
     ja .fn45_bad
+    cmp bx, 5
+    jae .fn45_ftab
     mov ax, bx
     call iret_clr_cf
     iret
+.fn45_ftab:
+    push bx
+    push cx
+    push si
+    push di
+    push ds
+    push es
+    push cs
+    pop ds
+    push cs
+    pop es
+    sub bx, 5
+    mov al, 12
+    mul bl
+    mov si, ftab
+    add si, ax                  ; SI = source ftab slot
+    cmp byte [si], 0
+    je .fn45_ftab_bad
+    ; Find free slot
+    mov bx, ftab
+    mov cx, FTAB_SLOTS
+    xor dx, dx
+.fn45_scan:
+    cmp byte [bx], 0
+    je .fn45_copy
+    add bx, 12
+    inc dx
+    loop .fn45_scan
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    pop bx
+    mov word [cs:last_err_ax], 0x0004
+    mov ax, 0x0004              ; too many open files
+    call iret_set_cf
+    iret
+.fn45_copy:
+    mov di, bx
+    mov cx, 12
+    rep movsb
+    mov ax, dx
+    add ax, 5                   ; AX = new handle
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn45_ftab_bad:
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    pop bx
 .fn45_bad:
     mov word [cs:last_err_ax], 0x0006
     mov ax, 0x0006
@@ -4011,11 +4072,49 @@ int21_handler:
     iret
 
 .fn_46:
-    ; DUP2: BX = handle, CX = target (0..FTAB_MAX_HDL)
+    ; DUP2: BX = source handle, CX = target handle (0..FTAB_MAX_HDL)
     cmp bx, FTAB_MAX_HDL
     ja .fn45_bad
     cmp cx, FTAB_MAX_HDL
     ja .fn45_bad
+    cmp bx, cx
+    je .fn46_ok
+    cmp bx, 5
+    jb .fn46_ok
+    cmp cx, 5
+    jb .fn46_ok
+    push bx
+    push cx
+    push si
+    push di
+    push ds
+    push es
+    push cs
+    pop ds
+    push cs
+    pop es
+    sub bx, 5
+    mov al, 12
+    mul bl
+    mov si, ftab
+    add si, ax                  ; SI = source slot
+    cmp byte [si], 0
+    je .fn45_ftab_bad
+    mov al, 12
+    mov bl, cl
+    sub bl, 5
+    mul bl
+    mov di, ftab
+    add di, ax                  ; DI = target slot
+    mov cx, 12
+    rep movsb
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    pop bx
+.fn46_ok:
     call iret_clr_cf
     iret
 
