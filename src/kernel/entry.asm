@@ -1047,6 +1047,8 @@ int21_handler:
     je .fn_1b
     cmp ah, 0x1C
     je .fn_1b
+    cmp ah, 0x1F
+    je .fn_1f
     cmp ah, 0x25
     je .fn_25
     cmp ah, 0x2A
@@ -1065,6 +1067,8 @@ int21_handler:
     je .fn_30
     cmp ah, 0x31
     je int21_tsr_common
+    cmp ah, 0x32
+    je .fn_32
     cmp ah, 0x33
     je .fn_33
     cmp ah, 0x34
@@ -1129,6 +1133,8 @@ int21_handler:
     je .fn_62
     cmp ah, 0x52
     je .fn_52
+    cmp ah, 0x53
+    je .fn_53
     cmp ah, 0x54
     je .fn_54
     cmp ah, 0x56
@@ -2173,6 +2179,149 @@ int21_handler:
     mov word [cs:last_err_ax], 0x000F
     mov ax, 0x000F
     call iret_set_cf
+    iret
+
+.fn_1f:
+    ; Get Default DPB -> AL=00h, DS:BX -> DPB (SPEC-0045)
+    push cs
+    pop ds
+    mov al, [cur_drive]
+    jmp .fn32_select
+
+.fn_32:
+    ; Get Drive DPB: DL (0=def, 1=A:, 2=B:, >=3=invalid) -> AL=00h, DS:BX -> DPB
+    push cs
+    pop ds
+    mov al, [cur_drive]
+    test dl, dl
+    jz .fn32_select
+    cmp dl, 3
+    jae .fn32_bad
+    mov al, dl
+    dec al
+.fn32_select:
+    test al, al
+    jnz .fn32_b
+    cmp byte [disk_is_hdd], 1
+    jne .fn32_a_fdd
+    ; Sync HDD fields into dpb_a
+    push ax
+    push cx
+    push dx
+    mov word [dpb_a + 0x02], 512
+    mov al, [disk_spc]
+    dec al
+    mov [dpb_a + 0x04], al
+    xor cl, cl
+    mov al, [disk_spc]
+.fn32_shl:
+    cmp al, 1
+    jbe .fn32_shl_ok
+    shr al, 1
+    inc cl
+    jmp .fn32_shl
+.fn32_shl_ok:
+    mov [dpb_a + 0x05], cl
+    mov ax, [disk_fat_lba]
+    mov [dpb_a + 0x06], ax
+    mov byte [dpb_a + 0x08], 2
+    mov ax, [disk_root_secs]
+    mov cl, 4
+    shl ax, cl
+    mov [dpb_a + 0x09], ax
+    mov ax, [disk_data_lba]
+    mov [dpb_a + 0x0B], ax
+    mov ax, [disk_max_cl]
+    dec ax
+    mov [dpb_a + 0x0D], ax
+    mov ax, [disk_fat2_lba]
+    sub ax, [disk_fat_lba]
+    mov [dpb_a + 0x0F], al
+    mov ax, [disk_root_lba]
+    mov [dpb_a + 0x10], ax
+    mov byte [dpb_a + 0x17], 0xF8
+    pop dx
+    pop cx
+    pop ax
+.fn32_a_fdd:
+    mov bx, dpb_a
+    xor al, al
+    iret
+.fn32_b:
+    mov bx, dpb_b
+    xor al, al
+    iret
+.fn32_bad:
+    mov al, 0xFF
+    iret
+
+.fn_53:
+    ; Translate BPB (DS:SI) -> DPB (ES:BP) (SPEC-0045)
+    push ax
+    push bx
+    push cx
+    push dx
+    ; bps (+02)
+    mov ax, [si + 0x00]
+    mov [es:bp + 0x02], ax
+    ; spc -> max_sec_in_cl (+04), shift (+05)
+    mov al, [si + 0x02]
+    mov bl, al
+    dec al
+    mov [es:bp + 0x04], al
+    xor cl, cl
+.fn53_shl:
+    cmp bl, 1
+    jbe .fn53_shl_ok
+    shr bl, 1
+    inc cl
+    jmp .fn53_shl
+.fn53_shl_ok:
+    mov [es:bp + 0x05], cl
+    ; reserved sectors (+06)
+    mov ax, [si + 0x03]
+    mov [es:bp + 0x06], ax
+    ; nfats (+08)
+    mov al, [si + 0x05]
+    mov [es:bp + 0x08], al
+    ; root entries (+09)
+    mov ax, [si + 0x06]
+    mov [es:bp + 0x09], ax
+    ; spf (+0F)
+    mov ax, [si + 0x0B]
+    mov [es:bp + 0x0F], al
+    ; first_root (+10) = res + nfats * spf
+    xor bh, bh
+    mov bl, [si + 0x05]
+    mul bx
+    add ax, [si + 0x03]
+    mov [es:bp + 0x10], ax
+    ; first_data (+0B) = first_root + (root_ent * 32 + bps - 1) / bps
+    push ax
+    mov ax, [si + 0x06]
+    mov bx, 32
+    mul bx
+    add ax, [si + 0x00]
+    dec ax
+    mov bx, [si + 0x00]
+    xor dx, dx
+    test bx, bx
+    jz .fn53_nodiv
+    div bx
+.fn53_nodiv:
+    pop bx
+    add ax, bx
+    mov [es:bp + 0x0B], ax
+    ; media ID (+17)
+    mov al, [si + 0x0A]
+    mov [es:bp + 0x17], al
+    ; next_dpb (+19) = FFFF:FFFF
+    mov word [es:bp + 0x19], 0xFFFF
+    mov word [es:bp + 0x1B], 0xFFFF
+    pop dx
+    pop cx
+    pop bx
+    pop ax
     iret
 
 .fn_52:
@@ -9188,6 +9337,40 @@ sw_hour:     db 0
 sw_min:      db 0
 sw_sec:      db 0
 sw_hsec:     db 0
+dpb_a:
+    db 0, 0                     ; +00 drive, +01 unit
+    dw 1024                     ; +02 bytes per sector
+    db 0, 0                     ; +04 spc-1, +05 shift
+    dw 1                        ; +06 reserved sectors
+    db 2                        ; +08 nfats
+    dw 192                      ; +09 root entries
+    dw 11                       ; +0B first data sector
+    dw 1222                     ; +0D max cluster
+    db 2                        ; +0F sectors per FAT
+    dw 5                        ; +10 first root sector
+    dd 0                        ; +12 device driver ptr
+    db 0                        ; +16 reserved
+    db 0xFE                     ; +17 media ID
+    db 0                        ; +18 access flag
+    dw 0xFFFF, 0xFFFF           ; +19 next DPB
+    times 4 db 0                ; +1D..+20 (total 33B)
+dpb_b:
+    db 1, 1                     ; +00 drive, +01 unit
+    dw 1024                     ; +02 bytes per sector
+    db 0, 0                     ; +04 spc-1, +05 shift
+    dw 1                        ; +06 reserved sectors
+    db 2                        ; +08 nfats
+    dw 192                      ; +09 root entries
+    dw 11                       ; +0B first data sector
+    dw 1222                     ; +0D max cluster
+    db 2                        ; +0F sectors per FAT
+    dw 5                        ; +10 first root sector
+    dd 0                        ; +12 device driver ptr
+    db 0                        ; +16 reserved
+    db 0xFE                     ; +17 media ID
+    db 0                        ; +18 access flag
+    dw 0xFFFF, 0xFFFF           ; +19 next DPB
+    times 4 db 0                ; +1D..+20 (total 33B)
 sysvars_mcb_ptr: dw PSP_SEG     ; [ES:BX - 2] = first MCB segment
 sysvars_tbl:
     times 0x20 db 0             ; +0x00..+0x1F (DPB/SFT/CDS pointers reserved)
