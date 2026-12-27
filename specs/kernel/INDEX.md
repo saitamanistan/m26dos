@@ -136,7 +136,7 @@
 | `48h` | メモリ確保 (MCB) | P0 | **Implemented** | `mcb_alloc_tab` 記録・16bit 桁あふれ防止（`DOSCHK`, PR #36） |
 | `49h` | メモリ解放 (MCB) | P0 | **Implemented** | 解放済みマーク・末尾カスケード巻き戻し回収（PR #36） |
 | `4Ah` | メモリサイズ変更 (MCB) | P0 | **Implemented** | `jc` 16bit 桁あふれ防止済み（`DOSCHK2`） |
-| `4Bh` | プログラム実行 (`EXEC`) | P0 | **Partial** | `AX=4B00h` のみ（`AL=01h`/`03h` 未実装） |
+| `4Bh` | プログラム実行 (`EXEC`) | P0 | **Implemented** | `4B00h` / `4B01h`（ロードのみ）/ `4B03h`（オーバーレイ）（PR #50） |
 | `4Ch` | 終了コード付き終了 (`EXIT`) | P0 | **Implemented** | |
 | `4Dh` | 終了コード取得 | P0 | **Implemented** | |
 | `50h` | カレント PSP 設定 | P1 | **Implemented** | |
