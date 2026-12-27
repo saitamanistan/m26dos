@@ -44,8 +44,8 @@
 | `00h` | プログラム終了 | P0 | **Implemented** | `INT 20h` 相当 |
 | `01h` | エコー付き文字入力 | P0 | **Implemented** | |
 | `02h` | 1 文字出力 | P0 | **Implemented** | Shift_JIS 漢字対応 |
-| `03h` | AUX（RS-232C）1 文字入力 | P2 | Absent | |
-| `04h` | AUX（RS-232C）1 文字出力 | P2 | Absent | |
+| `03h` | AUX（RS-232C）1 文字入力 | P2 | **Implemented** | PC-98 `INT 19h AH=04h` 経由（PR #49、`spec-21-aux.md`） |
+| `04h` | AUX（RS-232C）1 文字出力 | P2 | **Implemented** | PC-98 `INT 19h AH=03h` 経由（PR #49、`spec-21-aux.md`） |
 | `05h` | プリンタ出力 | P2 | **Partial** | ポート `42h` bit2 READY 時のみ PC-98 `INT 1Ah AH=30h` 呼出（`spec-21-kernel-rest.md`） |
 | `06h` | 直接コンソール入出力 | P0 | **Implemented** | `DL=FFh` 入力 / 他出力 |
 | `07h` | 直接文字入力（エコーなし） | P0 | **Implemented** | |
