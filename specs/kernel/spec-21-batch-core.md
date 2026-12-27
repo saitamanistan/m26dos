@@ -21,7 +21,7 @@
 | `2Eh` | ベリファイ設定 | `AL` = `0/1` | `verify_flag = AL` |
 | `3300h/01h` | `Ctrl+Break` 取得/設定 | `DL` = `0/1` (set) | `DL` = 状態 |
 | `3306h` | True DOS Version | — | `BL=3, BH=30, DL=0, DH=0` |
-| `36h` | 空き容量取得 | `DL` = drive | `AX=1` (sec/clust), `BX` = FAT1 動的空きクラスタ数, `CX=1024`, `DX=1221` |
+| `36h` | 空き容量取得 | `DL` = drive (`0`=既定, `1`=`A:`, `2`=`B:`, `3`=`C:`(HDDマウント時)) | 2HD FDD: `AX=1`, `CX=1024`, `DX=1221`, `BX`=FAT12空きクラスタ数。HDD (FAT16): `AX=disk_spc`, `CX=512`, `DX=disk_max_cl-2`, `BX`=FAT16空きクラスタ数。無効ドライブ: `AX=FFFFh` |
 | `38h` | 国別情報取得 | `AL=0`, `DS:DX` = 34B buf | `BX=81`（日本）, `CF=0`（詳細テーブルは `UNVERIFIED`） |
 | `42h` | `LSEEK` | `AL=0/1/2`, `BX` = handle, `CX:DX` = offset | `pos_lo` / `curr_cluster` 更新、`DX:AX` = 新位置、`CF=0`（不正ハンドル `AX=0006h`） |
 | `4400h` | `IOCTL` デバイス情報 | `BX` = handle | `0..4`: `DX=0083h`（CON デバイス）、`5..8`: `DX=0000h`（ディスクファイル） |
