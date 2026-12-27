@@ -67,6 +67,7 @@ BOOT_TESTS = [
     "tests/boot/run_aux_unicorn.py",
     "tests/boot/run_exec_overlay_unicorn.py",
     "tests/boot/run_rename_subdir_unicorn.py",
+    "tests/boot/run_fcb_unicorn.py",
     "tests/boot/run_drive_b_unicorn.py",
     "tests/boot/run_drive_path_unicorn.py",
     "tests/boot/run_tmpfile_unicorn.py",
