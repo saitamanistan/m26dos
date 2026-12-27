@@ -65,11 +65,11 @@
 | `1Ah` | DTA 設定 | P0 | **Implemented** | `spec-21-find-dta.md` |
 | `1Bh` | カレントドライブ割当情報 | P2 | **Implemented** | 動的 BPB 返却（HDD/2HD、PR #30） |
 | `1Ch` | 指定ドライブ割当情報 | P2 | **Implemented** | `DL`=0:既定/1:`A:`/2:`B:`/>=3:`0FFh`（PR #30） |
-| `1Fh` | カレントドライブ DPB 取得 | P2 | Absent | `UNVERIFIED`: 内部構造互換範囲 |
+| `1Fh` | カレントドライブ DPB 取得 | P2 | **Implemented** | `AL=00h, DS:BX -> DPB`（33B、PR #44） |
 | `2Fh` | DTA 取得 | P0 | **Implemented** | |
-| `32h` | 指定ドライブ DPB 取得 | P2 | Absent | |
+| `32h` | 指定ドライブ DPB 取得 | P2 | **Implemented** | `DL`=0:既定/1:`A:`/2:`B:`/>=3:`FFh`（PR #44） |
 | `36h` | ディスク空き容量取得 | P1 | **Implemented** | FAT1 から動的計算 |
-| `53h` | BPB → DPB 変換 | P2 | Absent | |
+| `53h` | BPB → DPB 変換 | P2 | **Implemented** | `DS:SI` → `ES:BP` 変換（PR #44） |
 | `0Fh`〜`17h`, `21h`〜`24h`, `27h`〜`29h` | FCB ファイル操作群 | P2 | Absent | |
 
 ### 2.3 割り込みベクタ・日付・時刻・システム情報
@@ -78,25 +78,25 @@
 |---|---|---|---|---|
 | `25h` | 割り込みベクタ設定 | P0 | **Implemented** | |
 | `2Ah` | 日付取得 | P0 | **Implemented** | PC-98 `INT 1Ch AH=00h` RTC 連携（`spec-21-rtc.md`） |
-| `2Bh` | 日付設定 | P2 | **Stub** | 範囲検証 (`AL=00h`/`FFh`) のみ（RTC/時計未更新） |
+| `2Bh` | 日付設定 | P2 | **Partial** | ソフトウェア日時保持・`2Ah` 反映（PR #39、RTC 書戻しは未対応） |
 | `2Ch` | 時刻取得 | P0 | **Implemented** | PC-98 `INT 1Ch AH=00h` RTC 連携（`spec-21-rtc.md`） |
-| `2Dh` | 時刻設定 | P2 | **Stub** | 範囲検証 (`AL=00h`/`FFh`) のみ（RTC/時計未更新） |
+| `2Dh` | 時刻設定 | P2 | **Partial** | ソフトウェア時刻保持・`2Ch` 反映（PR #39、RTC 書戻しは未対応） |
 | `2Eh` | ベリファイフラグ設定 | P2 | **Implemented** | |
 | `30h` | DOS バージョン取得 | P0 | **Partial** | `3.30`（PC-98 OEM `BH` 値は `UNVERIFIED`） |
 | `33h` | `Ctrl+Break` / True Ver (`00h/01h/06h`) | P1 | **Implemented** | |
 | `34h` | InDOS フラグ取得 | P2 | **Partial** | `ES:BX` 返却・DOS 外 `0`（PR #31、再入カウンタ増減は未拡張） |
 | `35h` | 割り込みベクタ取得 | P0 | **Implemented** | |
 | `3700h` | `SWITCHAR` 取得 | P1 | **Implemented** | `DL='/'` |
-| `38h` | 国別情報取得 | P1 | **Stub** | 34B ゼロ埋め + `BX=81`（テーブル各項目は `UNVERIFIED`） |
-| `52h` | List of Lists (`SYSVARS`) 取得 | P2 | Absent | 内部構造 |
+| `38h` | 国別情報取得 | P1 | **Implemented** | 日本 `81` 34B テーブル返却（PR #40、`case-map` は `UNVERIFIED`） |
+| `52h` | List of Lists (`SYSVARS`) 取得 | P2 | **Implemented** | 最小レイアウト（先頭 MCB・`NUL` ヘッダ、PR #38） |
 | `54h` | ベリファイフラグ取得 | P2 | **Implemented** | |
-| `59h` | 拡張エラー情報取得 | P1 | **Partial** | `last_err_ax` 返却（`BH=1, BL=1, CH=1` 固定） |
-| `5Dh`〜`5Fh`, `64h` | サーバ / ネットワーク / 外部イベント待機 | P2 | Absent | |
+| `59h` | 拡張エラー情報取得 | P1 | **Implemented** | `last_err_ax`・`BH`/`BL`/`CH` 分類返却（PR #40） |
+| `5Dh`〜`5Fh`, `64h` | サーバ / ネットワーク / 外部イベント待機 | P2 | **Partial** | `5D06h` SDA 最小・`5E00h` マシン名・`5Fh`/`64h` `AX=0001h`（PR #47） |
 | `6300h` | **DBCS リードバイトテーブル** | **P0** | **Implemented** | CP932: `81-9F, E0-FC` |
-| `65h` | 拡張国別情報取得 | P2 | Absent | |
-| `6601h` | コードページ取得 | P1 | **Implemented** | `932` (CP932) |
-| `6602h` | コードページ設定 | P2 | Absent | |
-| `67h` | 最大ハンドル数設定 | P2 | Absent | `FTAB_SLOTS=16`（最大ハンドル 20）固定 |
+| `65h` | 拡張国別情報取得 | P2 | **Partial** | `6501h` 41B 返却（PR #41、他 `AL` 未拡張） |
+| `6601h` | コードページ取得 | P1 | **Implemented** | `cur_cp` 返却（既定 `932`） |
+| `6602h` | コードページ設定 | P2 | **Implemented** | `932` / `437` 切替対応（PR #41） |
+| `67h` | 最大ハンドル数設定 | P2 | **Partial** | `BX<=20` 成功 / 超過 `AX=0004h`（PR #42、動的 JFT 未拡張） |
 
 ### 2.4 ディレクトリ・ハンドルファイル操作
 
@@ -105,15 +105,15 @@
 | `39h` | ディレクトリ作成 (`MKDIR`) | P0 | **Implemented** | `.`/`..` 初期化・`attr=10h`・同期 |
 | `3Ah` | ディレクトリ削除 (`RMDIR`) | P0 | **Implemented** | `attr=10h` 確認・クラスタ解放・同期 |
 | `3Bh` | カレントディレクトリ変更 (`CHDIR`) | P0 | **Implemented** | ルート/既存ディレクトリ検証 |
-| `3Ch` | ファイル作成 (`CREAT`) | P0 | **Partial** | サブディレクトリ未解決（ルート扱い）・`flush_dirty_meta` は `CF` 返却対応（PR #29） |
-| `3Dh` | ファイルオープン (`OPEN`) | P0 | **Partial** | サブディレクトリ未解決・アクセスモード `AL` 未検証 |
+| `3Ch` | ファイル作成 (`CREAT`) | P0 | **Implemented** | サブディレクトリ対応・親不在 `AX=0003h`・`CF` 伝搬（PR #29, #43） |
+| `3Dh` | ファイルオープン (`OPEN`) | P0 | **Implemented** | サブディレクトリ対応・`AL` アクセスモード検証 `AX=000Ch`（PR #43） |
 | `3Eh` | ファイルクローズ (`CLOSE`) | P0 | **Implemented** | ハンドル単位ドライブ対応済（PR #4） |
 | `3Fh` | ファイル読み取り (`READ`) | P0 | **Implemented** | FAT12/16 クラスタ横断・ハンドル単位ドライブ対応済 |
-| `40h` | ファイル書き込み (`WRITE`) | P0 | **Implemented** | `CX=0` 切詰・`flush_dirty_meta` `CF` 伝搬対応済（PR #29） |
-| `41h` | ファイル削除 (`UNLINK`) | P0 | **Partial** | ルートのみ（サブディレクトリ未対応） |
+| `40h` | ファイル書き込み (`WRITE`) | P0 | **Implemented** | `CX=0` 切詰・`CF` 伝搬・サブディレクトリ同期（PR #29, #43） |
+| `41h` | ファイル削除 (`UNLINK`) | P0 | **Implemented** | ドライブプレフィックス・サブディレクトリ対応（PR #43） |
 | `42h` | ファイルポインタ移動 (`LSEEK`) | P0 | **Implemented** | 動的クラスタサイズ対応済（PR #28） |
 | `43h` | ファイル属性取得/設定 (`CHMOD`) | P0 | **Implemented** | `4300h`/`4301h` (`spec-21-attr-tmp.md`, `DOSCHK4`) |
-| `44h` | デバイス `IOCTL` | P1 | **Stub** | `4400h` CON/Disk 判定のみ（他サブ機能 no-op `CF=0`） |
+| `44h` | デバイス `IOCTL` | P1 | **Partial** | `4400h/06h/07h/08h/09h` 実装（PR #37、他サブ機能は未拡張） |
 | `45h` | ハンドル複製 (`DUP`) | P1 | **Implemented** | `ftab` 12B 実複製・新ハンドル返却（PR #34） |
 | `46h` | ハンドル強制複製 (`DUP2`) | P1 | **Partial** | `ftab` 12B 実複製対応（PR #34、標準ハンドル `0..4` リダイレクト未拡張） |
 | `47h` | カレントディレクトリ取得 | P0 | **Implemented** | |
@@ -121,9 +121,9 @@
 | `4Fh` | ファイル検索継続 (`FindNext`) | P0 | **Implemented** | |
 | `56h` | ファイル名変更 (`RENAME`) | P0 | **Partial** | ルート SFN 置換のみ（サブディレクトリ間移動・ディレクトリ指定非対応） |
 | `57h` | ファイル日時取得/設定 | P1 | **Implemented** | `5700h`/`5701h` ディレクトリエントリ `+22/+24` 読み書き（PR #33） |
-| `5Ah` | 一時ファイル作成 | P2 | **Partial** | 内部で `5Bh`→`3Ch` を呼ぶためサブディレクトリ未解決を継承 |
-| `5Bh` | 新規ファイル作成（排他） | P2 | **Partial** | 既存時 `AX=0050h, CF=1`。サブディレクトリ未解決 |
-| `5Ch` | レコードロック | P2 | **Stub** | 単一タスク no-op（範囲検証のみ、`spec-21-kernel-rest.md`） |
+| `5Ah` | 一時ファイル作成 | P2 | **Implemented** | サブディレクトリ対応（PR #43、`spec-21-attr-tmp.md`） |
+| `5Bh` | 新規ファイル作成（排他） | P2 | **Implemented** | 既存時 `AX=0050h`・サブディレクトリ対応（PR #43） |
+| `5Ch` | レコードロック | P2 | **Implemented** | 16 スロット重複検出・登録・解除 `AX=0021h`（PR #46） |
 | `60h` | パス正規化 (`TRUENAME`) | P1 | **Implemented** | ドライブ/CWD/`.`/`..`/DBCS 保護（PR #32） |
 | `68h` | `FFLUSH` | P1 | **Implemented** | ハンドル単位ドライブ対応済（PR #4） |
 
@@ -131,17 +131,17 @@
 
 | AH/AX | 機能 | 優先度 | ステータス | 備考 |
 |---|---|---|---|---|
-| `26h` | 新規 PSP 作成 | P2 | Absent | |
+| `26h` | 新規 PSP 作成 | P2 | **Implemented** | 256B コピー・`INT 20h`・IVT `22h`–`24h` 保存（PR #45） |
 | `31h` | 常駐終了 (`KEEP`) | P1 | **Implemented** | `spec-21-tsr.md` (`run_tsr_unicorn.py`) |
-| `48h` | メモリ確保 (MCB) | P0 | **Implemented** | `jc` 16bit 桁あふれ防止済み（`DOSCHK`） |
-| `49h` | メモリ解放 (MCB) | P0 | **Stub** | no-op 成功（解放されない） |
+| `48h` | メモリ確保 (MCB) | P0 | **Implemented** | `mcb_alloc_tab` 記録・16bit 桁あふれ防止（`DOSCHK`, PR #36） |
+| `49h` | メモリ解放 (MCB) | P0 | **Implemented** | 解放済みマーク・末尾カスケード巻き戻し回収（PR #36） |
 | `4Ah` | メモリサイズ変更 (MCB) | P0 | **Implemented** | `jc` 16bit 桁あふれ防止済み（`DOSCHK2`） |
 | `4Bh` | プログラム実行 (`EXEC`) | P0 | **Partial** | `AX=4B00h` のみ（`AL=01h`/`03h` 未実装） |
 | `4Ch` | 終了コード付き終了 (`EXIT`) | P0 | **Implemented** | |
 | `4Dh` | 終了コード取得 | P0 | **Implemented** | |
 | `50h` | カレント PSP 設定 | P1 | **Implemented** | |
 | `51h` / `62h` | カレント PSP 取得 | P0 | **Implemented** | |
-| `55h` | 子 PSP 作成 | P2 | Absent | |
+| `55h` | 子 PSP 作成 | P2 | **Implemented** | `mem_top`/`parent_psp` 設定（PR #45） |
 | `58h` | メモリ確保戦略取得/設定 | P1 | **Implemented** | `00h`/`01h` |
 
 ---
