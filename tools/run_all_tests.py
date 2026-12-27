@@ -53,6 +53,7 @@ BOOT_TESTS = [
     "tests/boot/run_truename_unicorn.py",
     "tests/boot/run_file_datetime_unicorn.py",
     "tests/boot/run_dup_unicorn.py",
+    "tests/boot/run_mcb_free_unicorn.py",
     "tests/boot/run_drive_b_unicorn.py",
     "tests/boot/run_drive_path_unicorn.py",
     "tests/boot/run_tmpfile_unicorn.py",
