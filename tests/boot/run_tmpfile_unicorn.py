@@ -49,7 +49,11 @@ start:
     mov dx, buf_a_root
     int 0x21
 
-    ; 2) 5Ah with "A:\SUB" -> must insert '\' at offset 6
+    ; 2) Create A:\SUB, then 5Ah with "A:\SUB" -> must insert '\' at offset 6
+    mov ah, 0x39
+    mov dx, buf_a_sub
+    int 0x21
+    jc fail_2
     mov ah, 0x5A
     xor cx, cx
     mov dx, buf_a_sub
@@ -63,6 +67,10 @@ start:
     mov ah, 0x3E
     int 0x21
     mov ah, 0x41
+    mov dx, buf_a_sub
+    int 0x21
+    mov byte [buf_a_sub + 6], 0
+    mov ah, 0x3A
     mov dx, buf_a_sub
     int 0x21
 
