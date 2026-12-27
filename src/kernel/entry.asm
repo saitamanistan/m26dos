@@ -9201,47 +9201,82 @@ fd_write_sectors:
     mov ax, di
     xor dx, dx
     mov bx, 8
-    div bx
+    div bx                      ; AX=track, DX=sec0 (0..7)
     mov bl, dl
-    inc bl
+    inc bl                      ; BL = sector (1-based)
+    ; chunk = min(SI, 8 - sec0) sectors within the current track
+    mov cx, 8
+    sub cx, dx
+    cmp cx, si
+    jbe .w_chunk_ok
+    mov cx, si
+.w_chunk_ok:
+    push cx                     ; save chunk sector count
     xor dx, dx
     mov bp, 2
-    div bp
-    mov cl, al
-    mov dh, dl
-    mov dl, bl
-    mov ch, 3
-    mov bx, 1024
+    div bp                      ; AX=cyl, DX=head
+    mov cl, al                  ; CL=cyl
+    mov dh, dl                  ; DH=head
+    mov dl, bl                  ; DL=sector
+    pop bx                      ; BX=chunk
+    push bx
+    mov cl, al                  ; keep CL=cyl (save/restore around shift)
+    push cx
+    mov cl, 10
+    shl bx, cl                  ; BX = chunk * 1024 bytes
+    pop cx
+    mov ch, 3                   ; 1024B/sector
     call get_int1b_dev
     mov ah, 0x55                ; PC-98 INT 1Bh: MFM + Seek + WRITE
     xor bp, bp
     int 0x1B
+    pop cx                      ; CX = chunk
     jc .err
 
-    inc di
+    add di, cx
+    sub si, cx
+    push cx
+    mov ax, cx
+    mov cl, 6                   ; * 64 paragraphs (1024B/sec)
+    shl ax, cl
     mov bx, es
-    add bx, 0x40
+    add bx, ax
     mov es, bx
-    dec si
+    pop cx
     jmp .loop
 .hdd_loop:
     test si, si
     jz .ok
+    ; Batch up to 64 sectors (32 KB) per IDE INT 1Bh call
+    mov cx, si
+    cmp cx, 64
+    jbe .wh_chunk_ok
+    mov cx, 64
+.wh_chunk_ok:
+    push cx                     ; save chunk
+    mov bx, cx
+    push cx
+    mov cl, 9
+    shl bx, cl                  ; BX = chunk * 512 bytes
+    pop cx
     mov cx, di
     add cx, [cs:disk_part_lo]
     mov dx, [cs:disk_part_hi]
     adc dx, 0
-    mov bx, 512
     mov ah, 0x05                ; AH=05h WRITE
     mov al, [cs:hdd_unit]       ; AL=unit (0=HDD1, 1=HDD2)
     xor bp, bp
     int 0x1B
+    pop cx                      ; CX = chunk
     jc .err
-    inc di
+    add di, cx
+    sub si, cx
+    mov ax, cx
+    mov cl, 5                   ; * 32 paragraphs (512B/sec)
+    shl ax, cl
     mov bx, es
-    add bx, 0x20
+    add bx, ax
     mov es, bx
-    dec si
     jmp .hdd_loop
 .ok:
     clc
@@ -10271,47 +10306,79 @@ fd_read_sectors:
     mov ax, di
     xor dx, dx
     mov bx, 8
-    div bx                      ; AX=track, DX=sec-1
+    div bx                      ; AX=track, DX=sec0 (0..7)
     mov bl, dl
-    inc bl                      ; sector 1-based
+    inc bl                      ; BL = sector (1-based)
+    ; chunk = min(SI, 8 - sec0) sectors within the current track
+    mov cx, 8
+    sub cx, dx
+    cmp cx, si
+    jbe .r_chunk_ok
+    mov cx, si
+.r_chunk_ok:
+    push cx                     ; save chunk sector count
     xor dx, dx
     mov bp, 2
     div bp                      ; AX=cyl, DX=head
-    mov cl, al                  ; cyl
-    mov dh, dl                  ; head
-    mov dl, bl                  ; sector
+    mov cl, al                  ; CL=cyl
+    mov dh, dl                  ; DH=head
+    mov dl, bl                  ; DL=sector
+    pop bx                      ; BX=chunk
+    push bx
+    push cx
+    mov cl, 10
+    shl bx, cl                  ; BX = chunk * 1024 bytes
+    pop cx
     mov ch, 3                   ; 1024B/sector
-    mov bx, 1024
     call get_int1b_dev
-    mov ah, 0x56
+    mov ah, 0x56                ; PC-98 INT 1Bh: MFM + Seek + READ
     xor bp, bp
     int 0x1B
+    pop cx                      ; CX = chunk
     jc .err
 
-    inc di
+    add di, cx
+    sub si, cx
+    mov ax, cx
+    mov cl, 6                   ; * 64 paragraphs (1024B/sec)
+    shl ax, cl
     mov bx, es
-    add bx, 0x40                ; +1024 bytes
+    add bx, ax
     mov es, bx
-    dec si
     jmp .loop
 .hdd_loop:
     test si, si
     jz .ok
+    ; Batch up to 64 sectors (32 KB) per IDE INT 1Bh call
+    mov cx, si
+    cmp cx, 64
+    jbe .rh_chunk_ok
+    mov cx, 64
+.rh_chunk_ok:
+    push cx                     ; save chunk
+    mov bx, cx
+    push cx
+    mov cl, 9
+    shl bx, cl                  ; BX = chunk * 512 bytes
+    pop cx
     mov cx, di
     add cx, [cs:disk_part_lo]
     mov dx, [cs:disk_part_hi]
     adc dx, 0
-    mov bx, 512
     mov ah, 0x06                ; AH=06h READ
     mov al, [cs:hdd_unit]       ; AL=unit (0=HDD1, 1=HDD2)
     xor bp, bp
     int 0x1B
+    pop cx                      ; CX = chunk
     jc .err
-    inc di
+    add di, cx
+    sub si, cx
+    mov ax, cx
+    mov cl, 5                   ; * 32 paragraphs (512B/sec)
+    shl ax, cl
     mov bx, es
-    add bx, 0x20                ; +512 bytes
+    add bx, ax
     mov es, bx
-    dec si
     jmp .hdd_loop
 .ok:
     clc
