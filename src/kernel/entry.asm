@@ -2072,9 +2072,20 @@ int21_handler:
     iret
 
 .fn_44:
-    ; IOCTL (AL=00h Get Device Information)
+    ; IOCTL (AL=00h/06h/07h/08h/09h, SPEC-0040)
     cmp al, 0x00
-    jne .fn44_ok
+    je .fn44_get_info
+    cmp al, 0x06
+    je .fn44_in_stat
+    cmp al, 0x07
+    je .fn44_out_stat
+    cmp al, 0x08
+    je .fn44_removable
+    cmp al, 0x09
+    je .fn44_remote
+    call iret_clr_cf
+    iret
+.fn44_get_info:
     cmp bx, 4
     ja .fn44_disk
     mov dx, 0x0083              ; character device (CON stdin/stdout)
@@ -2082,8 +2093,58 @@ int21_handler:
     iret
 .fn44_disk:
     xor dx, dx                  ; disk file
-.fn44_ok:
     call iret_clr_cf
+    iret
+.fn44_in_stat:
+    cmp bx, 4
+    ja .fn44_ready
+    call kbd_poll
+    jz .fn44_not_ready
+.fn44_ready:
+    mov al, 0xFF
+    call iret_clr_cf
+    iret
+.fn44_not_ready:
+    xor al, al
+    call iret_clr_cf
+    iret
+.fn44_out_stat:
+    mov al, 0xFF
+    call iret_clr_cf
+    iret
+.fn44_removable:
+    mov al, [cs:cur_drive]
+    test bl, bl
+    jz .fn44_rem_chk
+    cmp bl, 3
+    jae .fn44_baddrv
+    mov al, bl
+    dec al
+.fn44_rem_chk:
+    test al, al
+    jnz .fn44_is_rem
+    cmp byte [cs:disk_is_hdd], 1
+    jne .fn44_is_rem
+    mov ax, 0x0001              ; fixed disk (HDD A:)
+    call iret_clr_cf
+    iret
+.fn44_is_rem:
+    xor ax, ax                  ; removable (FDD)
+    call iret_clr_cf
+    iret
+.fn44_remote:
+    test bl, bl
+    jz .fn44_loc
+    cmp bl, 3
+    jae .fn44_baddrv
+.fn44_loc:
+    xor dx, dx                  ; local drive
+    call iret_clr_cf
+    iret
+.fn44_baddrv:
+    mov word [cs:last_err_ax], 0x000F
+    mov ax, 0x000F
+    call iret_set_cf
     iret
 
 .fn_50:
