@@ -131,6 +131,59 @@ start:
     cmp ax, 0x0006
     jne fail_5
 
+    ; 6) AH=46h DUP2 file -> stdout (handle 1), write via handle 1, close, read back
+    mov ah, 0x3C
+    xor cx, cx
+    mov dx, redir_name
+    int 0x21
+    jc fail_6
+    mov [h1], ax
+
+    mov bx, [h1]
+    mov cx, 1
+    mov ah, 0x46
+    int 0x21
+    jc fail_6
+
+    mov bx, 1
+    mov ah, 0x40
+    mov cx, 8
+    mov dx, redir_pay
+    int 0x21
+    jc fail_6
+    cmp ax, 8
+    jne fail_6
+
+    mov bx, [h1]
+    mov ah, 0x3E
+    int 0x21
+    jc fail_6
+
+    mov ax, 0x3D00
+    mov dx, redir_name
+    int 0x21
+    jc fail_6
+    mov bx, ax
+    push bx
+    mov ah, 0x3F
+    mov cx, 8
+    mov dx, rdbuf
+    int 0x21
+    jc fail_6
+    cmp ax, 8
+    jne fail_6
+    mov si, redir_pay
+    mov di, rdbuf
+    mov cx, 8
+    repe cmpsb
+    jne fail_6
+    pop bx
+    mov ah, 0x3E
+    int 0x21
+    mov ah, 0x41
+    mov dx, redir_name
+    int 0x21
+
     mov ah, 0x41
     mov dx, fname
     int 0x21
@@ -147,6 +200,8 @@ fail_3: mov dx, msg_f3
 fail_4: mov dx, msg_f4
     jmp done
 fail_5: mov dx, msg_f5
+    jmp done
+fail_6: mov dx, msg_f6
 
 done:
     mov ah, 0x09
@@ -154,17 +209,20 @@ done:
     mov ax, 0x4C00
     int 0x21
 
-fname:   db "DUPTEST.TXT", 0
-payload: db "HELLO-DUP"
-rdbuf:   times 9 db 0
-h1:      dw 0
-h2:      dw 0
-msg_ok:  db "DUPTEST:PASS", 0x0D, 0x0A, "$"
-msg_f1:  db "DUPTEST:FAIL1", 0x0D, 0x0A, "$"
-msg_f2:  db "DUPTEST:FAIL2", 0x0D, 0x0A, "$"
-msg_f3:  db "DUPTEST:FAIL3", 0x0D, 0x0A, "$"
-msg_f4:  db "DUPTEST:FAIL4", 0x0D, 0x0A, "$"
-msg_f5:  db "DUPTEST:FAIL5", 0x0D, 0x0A, "$"
+fname:      db "DUPTEST.TXT", 0
+redir_name: db "REDIR1.TXT", 0
+payload:    db "HELLO-DUP"
+redir_pay:  db "REDIR-OK"
+rdbuf:      times 9 db 0
+h1:         dw 0
+h2:         dw 0
+msg_ok:     db "DUPTEST:PASS", 0x0D, 0x0A, "$"
+msg_f1:     db "DUPTEST:FAIL1", 0x0D, 0x0A, "$"
+msg_f2:     db "DUPTEST:FAIL2", 0x0D, 0x0A, "$"
+msg_f3:     db "DUPTEST:FAIL3", 0x0D, 0x0A, "$"
+msg_f4:     db "DUPTEST:FAIL4", 0x0D, 0x0A, "$"
+msg_f5:     db "DUPTEST:FAIL5", 0x0D, 0x0A, "$"
+msg_f6:     db "DUPTEST:FAIL6", 0x0D, 0x0A, "$"
 """
 
 
