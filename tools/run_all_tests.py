@@ -26,6 +26,7 @@ UNIT_TESTS = [
 
 BOOT_TESTS = [
     "tests/boot/run_shell_smoke_unicorn.py",
+    "tests/boot/run_shell_cmds_unicorn.py",
     "tests/boot/run_hma_smoke_unicorn.py",
     "tests/boot/run_exec_lfn_unicorn.py",
     "tests/boot/run_file_tab_unicorn.py",

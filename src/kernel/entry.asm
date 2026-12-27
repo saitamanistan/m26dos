@@ -6944,6 +6944,33 @@ exec_command:
     mov di, cmd_path
     call str_eq
     je do_path
+    mov di, cmd_md
+    call str_eq
+    je do_mkdir
+    mov di, cmd_mkdir
+    call str_eq
+    je do_mkdir
+    mov di, cmd_rd
+    call str_eq
+    je do_rmdir
+    mov di, cmd_rmdir
+    call str_eq
+    je do_rmdir
+    mov di, cmd_del
+    call str_eq
+    je do_del
+    mov di, cmd_erase
+    call str_eq
+    je do_del
+    mov di, cmd_ren
+    call str_eq
+    je do_ren
+    mov di, cmd_rename
+    call str_eq
+    je do_ren
+    mov di, cmd_copy
+    call str_eq
+    je do_copy
 
     call try_exec_with_path
     jnc .done
@@ -7008,6 +7035,192 @@ do_echo:
 
 do_help:
     mov dx, msg_help
+    mov ah, 0x09
+    int 0x21
+    ret
+
+do_mkdir:
+    mov dx, [arg_ptr]
+    mov si, dx
+    cmp byte [si], 0
+    je .mk_err
+    mov ah, 0x39
+    int 0x21
+    jnc .mk_ok
+.mk_err:
+    mov dx, msg_dir_err
+    mov ah, 0x09
+    int 0x21
+.mk_ok:
+    ret
+
+do_rmdir:
+    mov dx, [arg_ptr]
+    mov si, dx
+    cmp byte [si], 0
+    je .rm_err
+    mov ah, 0x3A
+    int 0x21
+    jnc .rm_ok
+.rm_err:
+    mov dx, msg_inv_dir
+    mov ah, 0x09
+    int 0x21
+.rm_ok:
+    ret
+
+do_del:
+    mov dx, [arg_ptr]
+    mov si, dx
+    cmp byte [si], 0
+    je .del_err
+    mov ah, 0x41
+    int 0x21
+    jnc .del_ok
+.del_err:
+    mov dx, msg_not_found
+    mov ah, 0x09
+    int 0x21
+.del_ok:
+    ret
+
+; split_two_args: splits [arg_ptr] by whitespace into copy_src_buf and copy_dst_buf.
+; CF=1 if fewer than 2 arguments.
+split_two_args:
+    push es
+    push cs
+    pop es
+    mov si, [arg_ptr]
+    mov di, copy_src_buf
+    mov cx, 63
+.s1_skip:
+    cmp byte [si], ' '
+    jne .s1_cp
+    inc si
+    jmp .s1_skip
+.s1_cp:
+    lodsb
+    test al, al
+    jz .fail
+    cmp al, ' '
+    je .s1_done
+    test cx, cx
+    jz .s1_cp
+    stosb
+    dec cx
+    jmp .s1_cp
+.s1_done:
+    mov byte [es:di], 0
+.s2_skip:
+    cmp byte [si], ' '
+    jne .s2_chk
+    inc si
+    jmp .s2_skip
+.s2_chk:
+    cmp byte [si], 0
+    je .fail
+    mov di, copy_dst_buf
+    mov cx, 63
+.s2_cp:
+    lodsb
+    test al, al
+    jz .s2_done
+    cmp al, ' '
+    je .s2_done
+    test cx, cx
+    jz .s2_cp
+    stosb
+    dec cx
+    jmp .s2_cp
+.s2_done:
+    mov byte [es:di], 0
+    pop es
+    clc
+    ret
+.fail:
+    pop es
+    stc
+    ret
+
+do_ren:
+    call split_two_args
+    jc .ren_err
+    push es
+    push cs
+    pop es
+    mov dx, copy_src_buf
+    mov di, copy_dst_buf
+    mov ah, 0x56
+    int 0x21
+    pop es
+    jnc .ren_ok
+.ren_err:
+    mov dx, msg_cmd_fail
+    mov ah, 0x09
+    int 0x21
+.ren_ok:
+    ret
+
+do_copy:
+    call split_two_args
+    jc .cp_err
+    mov ax, 0x3D00              ; open source read-only
+    mov dx, copy_src_buf
+    int 0x21
+    jc .cp_nf
+    mov [cp_in_hdl], ax
+    mov ah, 0x3C                ; create dest
+    xor cx, cx
+    mov dx, copy_dst_buf
+    int 0x21
+    jc .cp_fail_close_in
+    mov [cp_out_hdl], ax
+.cp_loop:
+    mov bx, [cp_in_hdl]
+    mov cx, 256
+    mov dx, copy_io_buf
+    mov ah, 0x3F
+    int 0x21
+    jc .cp_fail_both
+    test ax, ax
+    jz .cp_done
+    mov cx, ax
+    push ax
+    mov bx, [cp_out_hdl]
+    mov dx, copy_io_buf
+    mov ah, 0x40
+    int 0x21
+    pop dx
+    jc .cp_fail_both
+    cmp ax, dx
+    jne .cp_fail_both
+    jmp .cp_loop
+.cp_done:
+    mov bx, [cp_out_hdl]
+    mov ah, 0x3E
+    int 0x21
+    mov bx, [cp_in_hdl]
+    mov ah, 0x3E
+    int 0x21
+    mov dx, msg_copied
+    mov ah, 0x09
+    int 0x21
+    ret
+.cp_fail_both:
+    mov bx, [cp_out_hdl]
+    mov ah, 0x3E
+    int 0x21
+.cp_fail_close_in:
+    mov bx, [cp_in_hdl]
+    mov ah, 0x3E
+    int 0x21
+.cp_err:
+    mov dx, msg_cmd_fail
+    mov ah, 0x09
+    int 0x21
+    ret
+.cp_nf:
+    mov dx, msg_not_found
     mov ah, 0x09
     int 0x21
     ret
@@ -11118,6 +11331,23 @@ cmd_chdir:   db "CHDIR", 0
 cmd_type:    db "TYPE", 0
 cmd_help:    db "HELP", 0
 cmd_path:    db "PATH", 0
+cmd_md:      db "MD", 0
+cmd_mkdir:   db "MKDIR", 0
+cmd_rd:      db "RD", 0
+cmd_rmdir:   db "RMDIR", 0
+cmd_del:     db "DEL", 0
+cmd_erase:   db "ERASE", 0
+cmd_ren:     db "REN", 0
+cmd_rename:  db "RENAME", 0
+cmd_copy:    db "COPY", 0
+msg_dir_err: db "Unable to create directory", 0x0D, 0x0A, "$"
+msg_cmd_fail: db "Command failed", 0x0D, 0x0A, "$"
+msg_copied:  db "        1 file(s) copied", 0x0D, 0x0A, "$"
+cp_in_hdl:   dw 0
+cp_out_hdl:  dw 0
+copy_src_buf: times 64 db 0
+copy_dst_buf: times 64 db 0
+copy_io_buf:  times 256 db 0
 msg_no_path: db "No Path", 0x0D, 0x0A, "$"
 msg_path_eq: db "PATH=$"
 path_env:    times 128 db 0
@@ -11153,7 +11383,7 @@ msg_dir_hdr_np: db "Directory of ", '$'
 msg_dir_tag: db "<DIR>", '$'
 msg_inv_dir: db "Invalid directory", 0x0D, 0x0A, '$'
 msg_bad_drive: db "Invalid drive specification", 0x0D, 0x0A, '$'
-msg_help:    db "Commands: VER, DIR, CD, TYPE, ECHO, CLS, HELP, <PROG>.COM (UP/DOWN history)", 0x0D, 0x0A, '$'
+msg_help:    db "Commands: VER, DIR, CD, MD, RD, DEL, REN, COPY, TYPE, ECHO, CLS, HELP", 0x0D, 0x0A, '$'
 msg_bad_cmd: db "Bad command or file name", 0x0D, 0x0A, '$'
 msg_not_found: db "File not found", 0x0D, 0x0A, '$'
 msg_disk_err: db "Disk read error", 0x0D, 0x0A, '$'
