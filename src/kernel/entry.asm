@@ -4033,9 +4033,155 @@ int21_handler:
 .fn_4b:
     cmp al, 0x00
     je .fn_4b_exec
+    cmp al, 0x01
+    je .fn_4b_load_only
+    cmp al, 0x03
+    je .fn_4b_overlay
     mov ax, 0x0001
     call iret_set_cf
     iret
+
+; AX=4B03h: Load Overlay (DS:DX=ASCIIZ, ES:BX -> load_seg word) (SPEC-0050)
+.fn_4b_overlay:
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    mov ax, [es:bx]             ; AX = load_seg
+    push ax                     ; save load_seg
+    ; Copy filename DS:DX -> sfn_raw_buf
+    mov si, dx
+    push cs
+    pop es
+    mov di, sfn_raw_buf
+    mov cx, 63
+.fn4b3_cp:
+    lodsb
+    stosb
+    test al, al
+    jz .fn4b3_cp_done
+    loop .fn4b3_cp
+    mov byte [es:di], 0
+.fn4b3_cp_done:
+    push cs
+    pop ds
+    mov si, sfn_raw_buf
+    call apply_path_drive
+    jc .fn4b3_nf_nr
+    call load_fat_and_root
+    jc .fn4b3_nf
+    call resolve_sfn_parent_dir
+    jc .fn4b3_nf
+    call find_dir_sfn_entry
+    jc .fn4b3_nf
+    ; AX = first_cluster
+    pop dx                      ; DX = load_seg
+    call load_chain_to_seg
+    call restore_path_drive
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn4b3_nf:
+    call restore_path_drive
+.fn4b3_nf_nr:
+    add sp, 2                   ; discard saved load_seg
+    mov word [cs:last_err_ax], 0x0002
+    mov ax, 0x0002
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
+    iret
+
+; AX=4B01h: Load .COM without executing (SPEC-0050)
+.fn_4b_load_only:
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    push es                     ; save caller param block ES:BX
+    push bx
+    ; Copy filename DS:DX -> sfn_raw_buf
+    mov si, dx
+    push cs
+    pop es
+    mov di, sfn_raw_buf
+    mov cx, 63
+.fn4b1_cp:
+    lodsb
+    stosb
+    test al, al
+    jz .fn4b1_cp_done
+    loop .fn4b1_cp
+    mov byte [es:di], 0
+.fn4b1_cp_done:
+    push cs
+    pop ds
+    mov si, sfn_raw_buf
+    call apply_path_drive
+    jc .fn4b1_nf_nr
+    call load_fat_and_root
+    jc .fn4b1_nf
+    call resolve_sfn_parent_dir
+    jc .fn4b1_nf
+    call find_dir_sfn_entry
+    jc .fn4b1_nf
+    ; AX = first_cluster; target PSP = mcb_next_seg, image at mcb_next_seg + 0x10 (seg:0100)
+    mov dx, [mcb_next_seg]
+    push dx                     ; save child PSP seg
+    mov es, dx
+    mov word [es:0x0000], 0x20CD
+    add dx, 0x0010              ; load at PSP:0100
+    call load_chain_to_seg
+    call restore_path_drive
+    pop ax                      ; AX = child PSP seg
+    pop bx                      ; caller BX
+    pop es                      ; caller ES
+    mov word [es:bx + 0x0E], 0xFFFE
+    mov [es:bx + 0x10], ax      ; SS
+    mov word [es:bx + 0x12], 0x0100
+    mov [es:bx + 0x14], ax      ; CS
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn4b1_nf:
+    call restore_path_drive
+.fn4b1_nf_nr:
+    add sp, 4                   ; discard saved caller ES:BX
+    mov word [cs:last_err_ax], 0x0002
+    mov ax, 0x0002
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
+    iret
+
 .fn_4b_exec:
     cmp byte [cs:exec_depth], 0
     je .fn_4b_depth_ok
@@ -10553,6 +10699,43 @@ ftab_sync_dir_entry:
 .out:
     pop es
     pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; load_chain_to_seg: AX=first_cluster, DX=load_seg (advances seg per cluster)
+load_chain_to_seg:
+    push ax
+    push bx
+    push cx
+    push dx
+.loop:
+    cmp ax, 2
+    jb .done
+    call is_eoc_cluster
+    jc .done
+    push ax
+    push dx
+    call cl_to_lba_cx           ; AX=LBA, CX=sectors/cluster
+    pop dx                      ; DX=dest seg
+    push dx
+    call fd_read_sectors
+    pop dx
+    jc .pop_done
+    pop ax
+    push ax
+    call get_cluster_bytes      ; AX=cluster bytes
+    mov cl, 4
+    shr ax, cl                  ; paragraphs per cluster
+    add dx, ax
+    pop ax
+    call next_fat12_cluster
+    jmp .loop
+.pop_done:
+    add sp, 2
+.done:
     pop dx
     pop cx
     pop bx
