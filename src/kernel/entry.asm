@@ -3335,13 +3335,39 @@ int21_handler:
     iret
 
 .fn_1b:
-    ; Get Default/Specified Drive Allocation Info (2HD: spc=1, bps=1024, tot=1221, media=0xFE)
+    ; Get Default (1Bh) / Specified (1Ch, DL=0:def,1:A,2:B,>=3:invalid) Drive Allocation Info
+    push cs
+    pop ds
+    mov al, [cur_drive]
+    cmp ah, 0x1C
+    jne .fn1b_have_drv
+    test dl, dl
+    jz .fn1b_have_drv
+    cmp dl, 3
+    jae .fn1b_bad
+    mov al, dl
+    dec al                      ; 0=A:, 1=B:
+.fn1b_have_drv:
+    test al, al
+    jnz .fn1b_fdd
+    cmp byte [disk_is_hdd], 1
+    jne .fn1b_fdd
+    ; HDD A: dynamic BPB values
+    mov al, [disk_spc]
+    mov cx, 512
+    mov dx, [disk_max_cl]
+    sub dx, 2
+    mov bx, media_id_hdd
+    iret
+.fn1b_fdd:
+    ; 2HD FDD (A: when booted from FD, or B:)
     mov al, 1
     mov cx, 1024
     mov dx, 1221
-    push cs
-    pop ds
     mov bx, media_id_byte
+    iret
+.fn1b_bad:
+    mov al, 0xFF
     iret
 
 .fn_2b:
@@ -8365,6 +8391,7 @@ lfn_find_next_match:
 
 boot_dev:    db 0
 media_id_byte: db 0xFE
+media_id_hdd:  db 0xF8
 lfn_fsname:  db "FAT12", 0
 lfn_sh_open: db 0
 lfn_tmp_ok:  db 0
