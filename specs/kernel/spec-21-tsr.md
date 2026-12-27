@@ -20,6 +20,9 @@
 - **`INT 27h`**:
   - 入力: `DX` = 常駐バイト数（`CS` 先頭から）
   - 動作: `DX = (DX + 15) >> 4`, `AL = 0` として `INT 21h AH=31h` と同様に常駐終了する。
+- **`INT 21h AH=34h` (`Get InDOS Flag Address`)**:
+  - 出力: `ES:BX` = `InDOS` フラグ（1 バイト、`CS:indos_flag`）へのポインタ。
+  - DOS 外では常に `0`（`int21_handler` 再入時のカウンタ増減は全 `iret` 出口の統合時に拡張予定 / `UNVERIFIED`）。
 
 ## 3. `UNVERIFIED`
 
