@@ -6,7 +6,7 @@
 
 ## 1. Identity
 
-`m26dos` の組み込み LIM EMS 4.0 互換ドライバ（`INT 67h`）。386+ 環境（`pc98-clean-bios` Unicorn コア）の拡張メモリ（`200000h` 以降）を 16 KiB ページプールとして利用し、ページフレーム **`D000:0000..DFFF:000F`**（物理ページ 0..3、計 64 KiB）へ退避・復元（swapping）することでマッピングを提供する。
+`m26dos` の組み込み LIM EMS 4.0 互換ドライバ（`INT 67h`）。386+ 環境（`pc98-clean-bios` Unicorn コア）の拡張メモリ（`200000h` 以降）を 16 KiB ページプールとして利用し、ページフレーム **`C000:0000..CFFF:000F`**（物理ページ 0..3、計 64 KiB。PC-98 IDE ROM `D800:0000` との衝突を回避）へ退避・復元（swapping）することでマッピングを提供する。
 
 ## 2. Device Identification & Config
 

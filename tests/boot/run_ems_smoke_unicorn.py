@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""SPEC-0018 EMS 4.0 smoke test (INT 67h + EMMXXXX0 + D000h page frame).
+"""SPEC-0018 EMS 4.0 smoke test (INT 67h + EMMXXXX0 + C000h page frame).
 
 Verifies:
   1) INT 21h AX=3567h returns ES:000A == "EMMXXXX0"
   2) AH=40h Get Status -> 00h
   3) AH=46h Get Version -> 00h, AL=40h
-  4) AH=41h Get Page Frame -> 00h, BX=D000h
+  4) AH=41h Get Page Frame -> 00h, BX=C000h
   5) AH=42h Get Free/Total Pages -> total > 0, free == total
   6) AH=43h Allocate 2 pages -> handle DX
   7) AH=44h Map log 0 -> phys 0, write 0xBEEF; Map log 1 -> phys 0, write 0xCAFE;
@@ -54,7 +54,7 @@ def build_emschk_com() -> bytes:
       [0208]: AH=40h status (expect 00)
       [0209]: AH=46h status (expect 00)
       [020A]: AH=46h version AL (expect 40)
-      [020C]: AH=41h frame BX (expect D000)
+      [020C]: AH=41h frame BX (expect C000)
       [020E]: AH=42h free BX (before alloc)
       [0210]: AH=42h total DX
       [0212]: AH=43h handle DX
@@ -239,7 +239,7 @@ def main() -> int:
             ("40h_status", st40, 0x00),
             ("46h_status", st46, 0x00),
             ("46h_ver", ver, 0x40),
-            ("41h_frame", frame, 0xD000),
+            ("41h_frame", frame, 0xC000),
             ("42h_total_gt0", total > 0, True),
             ("42h_free_eq_total", free0 == total, True),
             ("43h_handle_nz", handle > 0, True),

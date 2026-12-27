@@ -485,11 +485,11 @@ xms_entry:
 ; ============================================================================
 ; Built-in EMS 4.0 Driver (Phase 4.7, SPEC-0018, INT 67h)
 ; Uses 386 flat-limit temp PE copy to back 16 KiB pages at 0x00200000+.
-; Page frame: D000:0000..DFFF:000F (phys pages 0..3).
+; Page frame: C000:0000..CFFF:000F (phys pages 0..3; avoids IDE ROM at D800:0000).
 ; Device stub: 9E00:0000 (jmp far int67_handler), 9E00:000A = "EMMXXXX0".
 ; ============================================================================
 EMS_STUB_SEG    equ 0x9E00
-EMS_FRAME_SEG   equ 0xD000
+EMS_FRAME_SEG   equ 0xC000
 EMS_POOL_PHYS   equ 0x00200000
 EMS_MAX_PAGES   equ 64
 EMS_MAX_HANDLES equ 8
