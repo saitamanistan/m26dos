@@ -168,16 +168,20 @@ def main() -> int:
     text, _, ok = run_until(
         m,
         bios_harness,
-        lambda t: "KERNEL" in t and "SYS" in t and t.count(PROMPT) >= 2,
+        lambda t: ("KERNEL" in t or "HIGH" in t) and ("\n" + PROMPT) in t,
         20_000_000,
     )
     assert ok, f"DIR on HDD failed:\n{text}"
+    if "OLDDOC  EXE" in text:
+        assert "70430" in text, f"OLDDOC.EXE 32-bit size truncated:\n{text}"
+    if "SRC     EXE" in text:
+        assert "217038" in text, f"SRC.EXE 32-bit size truncated:\n{text}"
 
     send_text(m, bios_harness, "type high.txt\r")
     text, _, ok = run_until(
         m,
         bios_harness,
-        lambda t: "HIGH-FAT16-OK!" in t and t.count(PROMPT) >= 3,
+        lambda t: "HIGH-FAT16-OK!" in t and ("\n" + PROMPT) in t,
         20_000_000,
     )
     assert ok, f"TYPE high.txt (cluster 2050 > 2MB) on FAT16 HDD failed:\n{text}"

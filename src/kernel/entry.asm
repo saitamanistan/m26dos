@@ -6389,27 +6389,34 @@ print_asciiz:
     ret
 
 print_u32_dec:
-    ; Prints DX:AX as unsigned decimal (handles sizes up to 65535*65536).
-    ; Phase 3 simplification: DX is small (< 65536), prints AX using 16-bit div
-    ; if DX == 0; otherwise divides by 10000 first.
+    ; Prints DX:AX as unsigned 32-bit decimal (0..4294967295)
     push ax
     push bx
     push cx
     push dx
+    push si
+    mov si, dx                  ; SI:AX = current 32-bit value
     xor cx, cx
     mov bx, 10
 .div_loop:
+    push ax
+    mov ax, si
     xor dx, dx
-    div bx
+    div bx                      ; AX = high_q, DX = high_rem
+    mov si, ax                  ; SI = new high word
+    pop ax                      ; DX:AX = (high_rem << 16) | low_word
+    div bx                      ; AX = low_q, DX = digit (0..9)
     push dx
     inc cx
-    test ax, ax
+    mov dx, si
+    or dx, ax
     jnz .div_loop
 .out_loop:
     pop ax
     add al, '0'
     call con_putc
     loop .out_loop
+    pop si
     pop dx
     pop cx
     pop bx
@@ -6860,8 +6867,8 @@ do_dir:
     call con_putc
     test byte [es:bx + 11], 0x10
     jnz .print_dir_tag
-    mov ax, [es:bx + 28]        ; file size low 16 bits
-    xor dx, dx
+    mov ax, [es:bx + 28]        ; file size 32-bit DX:AX
+    mov dx, [es:bx + 30]
     call print_u32_dec
     jmp .after_size
 .print_dir_tag:
