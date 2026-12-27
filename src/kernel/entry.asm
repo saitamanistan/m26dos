@@ -1780,21 +1780,9 @@ int21_handler:
     jmp .fn40_loop
 
 .fn40_sync:
-    ; Update directory entry size_lo if valid
-    mov bx, [si + 10]
-    cmp bx, 192
-    jae .fn40_done
-    push es
-    mov dx, ROOT_SEG
-    mov es, dx
-    mov cl, 5
-    shl bx, cl
-    mov ax, [si + 6]
-    mov [es:bx + 28], ax
-    mov word [es:bx + 30], 0
-    pop es
-    mov ax, [si + 10]
-    call mark_root_dirty_idx
+    ; Update directory entry first_cluster (+26) and size_lo (+28/+30) for root or subdir
+    call ftab_sync_dir_entry
+    jc .fn40_ioerr
 
 .fn40_done:
     cmp byte [cs:hdl_drv_switched], 1
@@ -1859,7 +1847,7 @@ int21_handler:
     iret
 
 .fn_41:
-    ; UNLINK: DS:DX=ASCIIZ name
+    ; UNLINK: DS:DX=ASCIIZ name (supports drive prefix & subdirectories)
     push bx
     push dx
     push si
@@ -1883,24 +1871,31 @@ int21_handler:
     push cs
     pop ds
     mov si, sfn_raw_buf
-    call strip_path_prefix
-    mov di, ext_empty
-    call parse_sfn_name
+    call apply_path_drive
+    jc .fn41_nf_nr
     call load_fat_and_root
     jc .fn41_nf
-    call find_root_entry_idx
+    call resolve_sfn_parent_dir
     jc .fn41_nf
-    ; AX=first_cluster, DX=dir_idx
+    call find_dir_sfn_entry
+    jc .fn41_nf
+    ; AX=first_cluster, DX=dir_idx, ES:SI -> 32B entry
+    push ax
     push dx
-    call free_fat12_chain
+    mov byte [es:si], 0xE5      ; mark deleted
+    cmp word [cur_op_dir_cl], 0
+    jne .fn41_sub_flush
+    mov ax, dx
+    call mark_root_dirty_idx
+    jmp .fn41_free
+.fn41_sub_flush:
+    call dir_flush_last_sub
+.fn41_free:
     pop dx
-    mov ax, ROOT_SEG
-    mov es, ax
-    mov cl, 5
-    shl dx, cl
-    mov di, dx
-    mov byte [es:di], 0xE5      ; mark deleted
+    pop ax
+    call free_fat12_chain
     call sync_fat_and_root
+    call restore_path_drive
     xor ax, ax
     pop es
     pop ds
@@ -1911,6 +1906,8 @@ int21_handler:
     call iret_clr_cf
     iret
 .fn41_nf:
+    call restore_path_drive
+.fn41_nf_nr:
     mov word [last_err_ax], 0x0002
     mov ax, 0x0002
     pop es
@@ -4418,12 +4415,11 @@ int21_handler:
     mov si, sfn_raw_buf
     call apply_path_drive
     jc .fn5b_baddrv
-    call strip_path_prefix
-    mov di, ext_empty
-    call parse_sfn_name
     call load_fat_and_root
     jc .fn5b_ioerr
-    call find_root_entry_attr
+    call resolve_sfn_parent_dir
+    jc .fn5b_pathnf
+    call find_dir_sfn_entry
     jnc .fn5b_exists
     call restore_path_drive
     pop es
@@ -4438,6 +4434,11 @@ int21_handler:
     call restore_path_drive
     mov word [last_err_ax], 0x0050
     mov ax, 0x0050
+    jmp .fn5b_err_out
+.fn5b_pathnf:
+    call restore_path_drive
+    mov word [last_err_ax], 0x0003
+    mov ax, 0x0003
     jmp .fn5b_err_out
 .fn5b_ioerr:
     call restore_path_drive
@@ -4487,34 +4488,29 @@ int21_handler:
     mov si, sfn_raw_buf
     call apply_path_drive
     jc .fn3c_baddrv
-    call strip_path_prefix
-    mov di, ext_empty
-    call parse_sfn_name
     call load_fat_and_root
     jc .fn3c_fail_r
+    call resolve_sfn_parent_dir
+    jc .fn3c_pathnf
 
-    ; Check if file already exists; if so, free chain & reuse slot
-    call find_root_entry_idx
+    ; Check if file already exists in target dir; if so, free chain & reuse slot
+    call find_dir_sfn_entry
     jc .fn3c_new
-    ; DX=dir_idx, AX=first_cluster
+    ; DX=dir_idx, AX=first_cluster, ES:SI -> entry
     push dx
     call free_fat12_chain
     pop dx
     jmp .fn3c_init_ent
 
 .fn3c_new:
-    call find_free_root_slot
+    mov ax, [cur_op_dir_cl]
+    call find_free_dir_slot
     jc .fn3c_fail_r
-    ; DX = dir_idx
+    ; DX = dir_idx, ES:SI -> free entry
 
 .fn3c_init_ent:
     push dx
-    mov ax, ROOT_SEG
-    mov es, ax
-    mov ax, dx
-    mov cl, 5
-    shl ax, cl
-    mov di, ax
+    mov di, si                  ; ES:DI -> 32-byte entry (ROOT_SEG or TMP_SEG)
     ; Zero 32-byte entry and write SFN + attr
     xor ax, ax
     mov cx, 16
@@ -4528,6 +4524,16 @@ int21_handler:
     mov [es:di], al             ; +11 attr
     pop dx                      ; DX = dir_idx
 
+    ; Flush subdir entry immediately if in a subdirectory
+    cmp word [cur_op_dir_cl], 0
+    je .fn3c_mark_root
+    call dir_flush_last_sub
+    jmp .fn3c_alloc_slot
+.fn3c_mark_root:
+    mov ax, dx
+    call mark_root_dirty_idx
+
+.fn3c_alloc_slot:
     ; Allocate handle slot (ftab: 12 bytes/slot)
     mov bx, ftab
     mov cx, FTAB_SLOTS
@@ -4552,8 +4558,12 @@ int21_handler:
     mov word [bx + 6], 0        ; size_lo = 0
     mov word [bx + 8], 0        ; pos_lo = 0
     mov [bx + 10], dx           ; dir_idx
-    mov ax, dx
-    call mark_root_dirty_idx
+    push bx
+    mov bx, si
+    shl bx, 1
+    mov ax, [cur_op_dir_cl]
+    mov [ftab_dir_cl + bx], ax
+    pop bx
     cmp byte [cs:path_drv_switched], 1
     jne .fn3c_no_flush
     call flush_dirty_meta
@@ -4571,6 +4581,11 @@ int21_handler:
     call iret_clr_cf
     iret
 
+.fn3c_pathnf:
+    call restore_path_drive
+    mov word [last_err_ax], 0x0003
+    mov ax, 0x0003
+    jmp .fn3c_err_out
 .fn3c_baddrv:
     mov word [last_err_ax], 0x000F
     mov ax, 0x000F
@@ -4592,7 +4607,7 @@ int21_handler:
     iret
 
 .fn_3d:
-    ; OPEN (read-only Phase 3.7): DS:DX = ASCIIZ name -> AX=handle(5..8), CF=0
+    ; OPEN: AL=access mode (0=R,1=W,2=RW), DS:DX=ASCIIZ name -> AX=handle, CF=0
     push bx
     push cx
     push dx
@@ -4600,6 +4615,12 @@ int21_handler:
     push di
     push ds
     push es
+
+    ; Validate access mode (AL & 0x07 must be 0, 1, or 2)
+    mov ah, al
+    and ah, 0x07
+    cmp ah, 2
+    ja .fn3d_badmode
 
     ; Copy ASCIIZ name from caller DS:DX into kernel sfn_raw_buf (max 63 bytes)
     mov si, dx
@@ -4620,13 +4641,14 @@ int21_handler:
     mov si, sfn_raw_buf
     call apply_path_drive
     jc .fn3d_notfound_nr
-    call strip_path_prefix
-    mov di, ext_empty
-    call parse_sfn_name
     call load_fat_and_root
     jc .fn3d_notfound
-    call find_root_entry
+    call resolve_sfn_parent_dir
     jc .fn3d_notfound
+    call find_dir_sfn_entry
+    jc .fn3d_notfound
+    ; AX = first_cluster, [last_found_size_lo] = size_lo
+    mov dx, [cs:last_found_size_lo]
     mov cl, [cs:cur_drive]      ; save opened drive before restoring cur_drive
     call restore_path_drive
     ; AX = first_cluster, DX = size_lo
@@ -4658,6 +4680,28 @@ int21_handler:
     mov byte [bx], 1            ; used
     mov [bx + 1], cl            ; drive (0=A:, 1=B:)
     mov [bx + 2], ax            ; first_cluster
+    push ax
+    push bx
+    mov bx, si
+    shl bx, 1
+    mov ax, [cs:cur_op_dir_cl]
+    mov [cs:ftab_dir_cl + bx], ax
+    pop bx
+    pop ax
+    jmp .fn3d_finish_slot
+.fn3d_badmode:
+    mov word [cs:last_err_ax], 0x000C
+    mov ax, 0x000C              ; invalid access code
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
+    iret
+.fn3d_finish_slot:
     mov [bx + 4], ax            ; curr_cluster
     mov [bx + 6], dx            ; size_lo
     mov word [bx + 8], 0        ; pos_lo
@@ -9502,6 +9546,7 @@ dir_read_entry:
     push di                     ; save ent_in_sec
     call cl_to_lba_cx           ; AX = cluster start LBA
     add ax, bx                  ; + sec_in_cl
+    mov [cs:dir_last_lba], ax
     mov cx, 1
     mov dx, TMP_SEG
     call fd_read_sectors
@@ -9910,6 +9955,195 @@ split_dir_and_pat:
     ret
 
 cwd_clusters:   dw 0, 0
+cur_op_dir_cl:     dw 0
+last_found_size_lo: dw 0
+dir_last_lba:       dw 0
+ftab_dir_cl:        times FTAB_SLOTS dw 0
+
+; dir_flush_last_sub: write TMP_SEG back to [dir_last_lba] (1 sector)
+dir_flush_last_sub:
+    push ax
+    push cx
+    push dx
+    mov ax, [cs:dir_last_lba]
+    mov cx, 1
+    mov dx, TMP_SEG
+    call fd_write_sectors
+    pop dx
+    pop cx
+    pop ax
+    ret
+
+; resolve_sfn_parent_dir: splits CS:sfn_raw_buf, resolves parent dir cluster,
+; sets [cur_op_dir_cl], and parses filename into sfn_buf. CF=1 if dir missing.
+resolve_sfn_parent_dir:
+    push si
+    push di
+    call split_dir_and_pat
+    cmp byte [has_dir_part], 0
+    je .use_cwd
+    push si
+    mov si, dir_part_buf
+    call resolve_dir_path
+    pop si
+    jc .fail
+    jmp .got_cl
+.use_cwd:
+    call get_cwd_cl_ax
+.got_cl:
+    mov [cur_op_dir_cl], ax
+    mov di, ext_empty
+    call parse_sfn_name
+    mov ax, [cur_op_dir_cl]
+    clc
+    jmp .out
+.fail:
+    stc
+.out:
+    pop di
+    pop si
+    ret
+
+; find_dir_sfn_entry: searches sfn_buf in AX=dir_cluster (0=root).
+; Returns CF=0, AX=first_cluster, DX=dir_idx, ES:SI -> 32B entry,
+; and updates last_found_dir_idx / last_found_size_lo.
+find_dir_sfn_entry:
+    push bx
+    push cx
+    push di
+    mov cx, ax                  ; CX = dir_cluster
+    xor bx, bx                  ; BX = entry index
+.loop:
+    mov ax, cx
+    call dir_read_entry         ; ES:SI -> entry
+    jc .nf
+    mov al, [es:si]
+    test al, al
+    jz .nf
+    cmp al, 0xE5
+    je .next
+    test byte [es:si + 11], 0x18
+    jnz .next
+    push cx
+    push si
+    mov di, si
+    mov si, sfn_buf
+    mov cx, 11
+    repe cmpsb
+    pop si
+    pop cx
+    je .found
+.next:
+    inc bx
+    jmp .loop
+.nf:
+    stc
+    jmp .out
+.found:
+    mov dx, bx
+    mov [last_found_dir_idx], dx
+    mov ax, [es:si + 28]
+    mov [last_found_size_lo], ax
+    mov ax, [es:si + 26]
+    clc
+.out:
+    pop di
+    pop cx
+    pop bx
+    ret
+
+; find_free_dir_slot: finds first 0x00 or 0xE5 slot in AX=dir_cluster (0=root).
+; Returns CF=0, DX=dir_idx, ES:SI -> 32B slot.
+find_free_dir_slot:
+    push bx
+    push cx
+    mov cx, ax
+    xor bx, bx
+.loop:
+    mov ax, cx
+    call dir_read_entry
+    jc .full
+    mov al, [es:si]
+    test al, al
+    jz .ok
+    cmp al, 0xE5
+    je .ok
+    inc bx
+    jmp .loop
+.ok:
+    mov dx, bx
+    clc
+    jmp .out
+.full:
+    stc
+.out:
+    pop cx
+    pop bx
+    ret
+
+; ftab_sync_dir_entry: SI -> ftab slot; writes first_cluster (+26) and size_lo (+28/+30)
+; to either ROOT_SEG (dir_cl==0) or subdirectory sector via dir_read_entry/dir_flush_last_sub.
+ftab_sync_dir_entry:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push es
+    ; slot index = (SI - ftab) / 12
+    mov ax, si
+    sub ax, ftab
+    xor dx, dx
+    mov cx, 12
+    div cx                      ; AX = slot index
+    mov bx, ax
+    shl bx, 1
+    mov ax, [cs:ftab_dir_cl + bx] ; AX = dir_cluster (0=root)
+    mov bx, [si + 10]           ; BX = dir_idx
+    test ax, ax
+    jnz .sub
+    cmp bx, 192
+    jae .ok
+    mov dx, ROOT_SEG
+    mov es, dx
+    push cx
+    mov cl, 5
+    shl bx, cl
+    pop cx
+    mov dx, [si + 2]
+    mov [es:bx + 26], dx
+    mov dx, [si + 6]
+    mov [es:bx + 28], dx
+    mov word [es:bx + 30], 0
+    mov ax, [si + 10]
+    call mark_root_dirty_idx
+    jmp .ok
+.sub:
+    push si                     ; save ftab slot ptr
+    call dir_read_entry         ; ES:SI -> 32B entry in TMP_SEG
+    pop bx                      ; BX = ftab slot ptr
+    jc .err
+    mov dx, [bx + 2]
+    mov [es:si + 26], dx
+    mov dx, [bx + 6]
+    mov [es:si + 28], dx
+    mov word [es:si + 30], 0
+    call dir_flush_last_sub
+    jc .err
+.ok:
+    clc
+    jmp .out
+.err:
+    stc
+.out:
+    pop es
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
 cwd_paths:      times 128 db 0
 ff_dir_cl:      dw 0
 dir_scan_cl:    dw 0
