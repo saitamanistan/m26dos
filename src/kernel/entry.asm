@@ -1338,7 +1338,15 @@ int21_handler:
     iret
 
 .fn_2a:
-    ; Get Date via PC-98 INT 1Ch AH=00h (uPD4990A RTC, SPEC-0031)
+    ; Get Date via software override (AH=2Bh) or PC-98 INT 1Ch AH=00h (uPD4990A RTC, SPEC-0031)
+    cmp byte [cs:sw_date_set], 1
+    jne .fn2a_rtc
+    mov cx, [cs:sw_year]
+    mov dh, [cs:sw_month]
+    mov dl, [cs:sw_day]
+    xor al, al
+    iret
+.fn2a_rtc:
     push bx
     push bp
     push es
@@ -1391,7 +1399,15 @@ int21_handler:
     iret
 
 .fn_2c:
-    ; Get Time via PC-98 INT 1Ch AH=00h (uPD4990A RTC, SPEC-0031)
+    ; Get Time via software override (AH=2Dh) or PC-98 INT 1Ch AH=00h (uPD4990A RTC, SPEC-0031)
+    cmp byte [cs:sw_time_set], 1
+    jne .fn2c_rtc
+    mov ch, [cs:sw_hour]
+    mov cl, [cs:sw_min]
+    mov dh, [cs:sw_sec]
+    mov dl, [cs:sw_hsec]
+    iret
+.fn2c_rtc:
     push bx
     push bp
     push es
@@ -3811,6 +3827,10 @@ int21_handler:
     jb .fn2b_bad
     cmp dl, 31
     ja .fn2b_bad
+    mov [cs:sw_year], cx
+    mov [cs:sw_month], dh
+    mov [cs:sw_day], dl
+    mov byte [cs:sw_date_set], 1
     xor al, al
     iret
 .fn2b_bad:
@@ -3825,6 +3845,13 @@ int21_handler:
     jae .fn2d_bad
     cmp dh, 60
     jae .fn2d_bad
+    cmp dl, 100
+    jae .fn2d_bad
+    mov [cs:sw_hour], ch
+    mov [cs:sw_min], cl
+    mov [cs:sw_sec], dh
+    mov [cs:sw_hsec], dl
+    mov byte [cs:sw_time_set], 1
     xor al, al
     iret
 .fn2d_bad:
@@ -8972,6 +8999,15 @@ tn_src_buf: times 128 db 0
 tn_seg_buf: times 64 db 0
 cur_drive:   db 0
 indos_flag:  db 0
+sw_date_set: db 0
+sw_year:     dw 0
+sw_month:    db 0
+sw_day:      db 0
+sw_time_set: db 0
+sw_hour:     db 0
+sw_min:      db 0
+sw_sec:      db 0
+sw_hsec:     db 0
 sysvars_mcb_ptr: dw PSP_SEG     ; [ES:BX - 2] = first MCB segment
 sysvars_tbl:
     times 0x20 db 0             ; +0x00..+0x1F (DPB/SFT/CDS pointers reserved)
