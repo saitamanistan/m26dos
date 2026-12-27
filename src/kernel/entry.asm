@@ -1529,19 +1529,26 @@ int21_handler:
     iret
 
 .fn_38:
-    ; Get Country Info (Japan = 81)
+    ; Get Country Info (Japan = 81, SPEC-0042)
     push di
+    push si
+    push ds
     push es
     push ds
     pop es
     mov di, dx
     push cx
+    push cs
+    pop ds
+    mov si, country_info_jp
     mov cx, 17
-    xor ax, ax
-    rep stosw
+    rep movsw
     pop cx
+    mov ax, 81
     mov bx, 81
     pop es
+    pop ds
+    pop si
     pop di
     call iret_clr_cf
     iret
@@ -2295,9 +2302,45 @@ int21_handler:
 
 .fn_59:
     mov ax, [cs:last_err_ax]
-    mov bh, 1
-    mov bl, 1
-    mov ch, 1
+    cmp ax, 0x0002
+    je .fn59_nf
+    cmp ax, 0x0003
+    je .fn59_nf
+    cmp ax, 0x000F
+    je .fn59_nf
+    cmp ax, 0x0005
+    je .fn59_acc
+    cmp ax, 0x0050
+    je .fn59_exists
+    cmp ax, 0x0004
+    je .fn59_res
+    cmp ax, 0x0006
+    je .fn59_res
+    cmp ax, 0x0008
+    je .fn59_res
+    mov bh, 0x01
+    mov bl, 0x01
+    mov ch, 0x01
+    iret
+.fn59_nf:
+    mov bh, 0x08                ; not found
+    mov bl, 0x03                ; user action
+    mov ch, 0x02                ; block device
+    iret
+.fn59_acc:
+    mov bh, 0x0A                ; authorization / access
+    mov bl, 0x03
+    mov ch, 0x02
+    iret
+.fn59_exists:
+    mov bh, 0x0C                ; already exists
+    mov bl, 0x03
+    mov ch, 0x02
+    iret
+.fn59_res:
+    mov bh, 0x01                ; out of resource
+    mov bl, 0x04                ; immediate clean exit
+    mov ch, 0x01
     iret
 
 .fn_60:
@@ -4563,6 +4606,7 @@ int21_handler:
 .fn3d_notfound:
     call restore_path_drive
 .fn3d_notfound_nr:
+    mov word [last_err_ax], 0x0002
     mov ax, 0x0002              ; file not found
     pop es
     pop ds
@@ -8999,6 +9043,19 @@ tn_src_buf: times 128 db 0
 tn_seg_buf: times 64 db 0
 cur_drive:   db 0
 indos_flag:  db 0
+country_info_jp:
+    dw 2                        ; +0x00: date format (YY/MM/DD)
+    db '\', 0, 0, 0, 0          ; +0x02: currency symbol
+    db ',', 0                   ; +0x07: thousands separator
+    db '.', 0                   ; +0x09: decimal separator
+    db '/', 0                   ; +0x0B: date separator
+    db ':', 0                   ; +0x0D: time separator
+    db 0                        ; +0x0F: currency format
+    db 0                        ; +0x10: currency decimal places
+    db 1                        ; +0x11: time format (24-hour)
+    dd 0                        ; +0x12: case-map routine ptr
+    db ',', 0                   ; +0x16: data list separator
+    times 10 db 0               ; +0x18..+0x21: reserved (total 34 bytes)
 sw_date_set: db 0
 sw_year:     dw 0
 sw_month:    db 0
