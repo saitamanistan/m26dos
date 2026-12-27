@@ -1157,6 +1157,8 @@ int21_handler:
     je .fn_6601
     cmp ax, 0x6602
     je .fn_6602
+    cmp ah, 0x67
+    je .fn_67
     cmp ah, 0x68
     je .fn_68
     cmp ah, 0x71
@@ -2566,6 +2568,18 @@ int21_handler:
 
 .fn_62:
     mov bx, [cs:cur_psp]
+    iret
+
+.fn_67:
+    ; Set Handle Count: BX <= FTAB_MAX_HDL (20) -> CF=0, else CF=1 AX=0004h (SPEC-0044)
+    cmp bx, FTAB_MAX_HDL
+    ja .fn67_too_many
+    call iret_clr_cf
+    iret
+.fn67_too_many:
+    mov word [cs:last_err_ax], 0x0004
+    mov ax, 0x0004
+    call iret_set_cf
     iret
 
 .fn_68:
