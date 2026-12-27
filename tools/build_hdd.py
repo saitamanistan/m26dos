@@ -55,6 +55,16 @@ def main() -> int:
         default=[],
         help="optional extra file to inject into the partition root directory (repeatable)",
     )
+    ap.add_argument(
+        "--local-files",
+        default=str(ROOT / "build" / "local_hdd_files.txt"),
+        help="optional gitignored text file listing extra local files/dirs to inject (default: build/local_hdd_files.txt)",
+    )
+    ap.add_argument(
+        "--no-local-files",
+        action="store_true",
+        help="skip reading build/local_hdd_files.txt even if it exists",
+    )
     args = ap.parse_args()
 
     out_hdi = Path(args.out)
@@ -114,8 +124,26 @@ def main() -> int:
             [sys.executable, args.pc98_disk, "put", str(out_hdi), str(ub), "/" + ub.name],
             check=True,
         )
-    for extra in args.add_file:
-        extra_path = Path(extra)
+    extra_files: list[Path] = []
+    if not args.no_local_files:
+        list_path = Path(args.local_files)
+        if list_path.exists():
+            for raw_line in list_path.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                p = Path(line)
+                if not p.is_absolute():
+                    p = ROOT / p
+                if p.is_dir():
+                    extra_files.extend(sorted(c for c in p.iterdir() if c.is_file()))
+                elif p.is_file():
+                    extra_files.append(p)
+                else:
+                    print(f"WARN: local HDD entry not found, skipping: {line}")
+    extra_files.extend(Path(extra) for extra in args.add_file)
+
+    for extra_path in extra_files:
         dest_name = "/" + extra_path.name.upper()
         subprocess.run(
             [sys.executable, args.pc98_disk, "put", str(out_hdi), str(extra_path), dest_name],
