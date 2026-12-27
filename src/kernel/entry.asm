@@ -1492,8 +1492,8 @@ int21_handler:
     iret
 
 .fn_0e:
-    ; Select default drive (0=A:, 1=B:) -> returns AL = logical drives (2)
-    cmp dl, 2
+    ; Select default drive (0=A:, 1=B:, 2=C: if HDD mounted) -> returns AL = num_drives
+    cmp dl, [cs:num_drives]
     jae .fn_0e_done
     mov [cs:cur_drive], dl
     mov word [cs:tmp_cache_cl], 0
@@ -1505,7 +1505,7 @@ int21_handler:
     mov [cs:msg_dir_hdr + 13], al
     pop ax
 .fn_0e_done:
-    mov al, 2
+    mov al, [cs:num_drives]
     iret
 
 .fn_2a:
@@ -2404,17 +2404,17 @@ int21_handler:
     mov al, [cs:cur_drive]
     test bl, bl
     jz .fn44_gb_chk
-    cmp bl, 3
-    jae .fn44_baddrv
+    cmp bl, [cs:num_drives]
+    ja .fn44_baddrv
     mov al, bl
     dec al
 .fn44_gb_chk:
     push bx
     push di
     mov di, dx                  ; DS:DI = parameter block
-    test al, al
-    jnz .fn44_gb_fdd
     cmp byte [cs:disk_is_hdd], 1
+    jne .fn44_gb_fdd
+    cmp al, [cs:hdd_drv_num]
     jne .fn44_gb_fdd
     ; HDD A: BPB at +07h
     mov word [di + 0x07], 512
@@ -2483,16 +2483,16 @@ int21_handler:
     mov al, [cs:cur_drive]
     test bl, bl
     jz .fn44_rem_chk
-    cmp bl, 3
-    jae .fn44_baddrv
+    cmp bl, [cs:num_drives]
+    ja .fn44_baddrv
     mov al, bl
     dec al
 .fn44_rem_chk:
-    test al, al
-    jnz .fn44_is_rem
     cmp byte [cs:disk_is_hdd], 1
     jne .fn44_is_rem
-    mov ax, 0x0001              ; fixed disk (HDD A:)
+    cmp al, [cs:hdd_drv_num]
+    jne .fn44_is_rem
+    mov ax, 0x0001              ; fixed disk (HDD)
     call iret_clr_cf
     iret
 .fn44_is_rem:
@@ -2502,8 +2502,8 @@ int21_handler:
 .fn44_remote:
     test bl, bl
     jz .fn44_loc
-    cmp bl, 3
-    jae .fn44_baddrv
+    cmp bl, [cs:num_drives]
+    ja .fn44_baddrv
 .fn44_loc:
     xor dx, dx                  ; local drive
     call iret_clr_cf
@@ -2522,21 +2522,26 @@ int21_handler:
     jmp .fn32_select
 
 .fn_32:
-    ; Get Drive DPB: DL (0=def, 1=A:, 2=B:, >=3=invalid) -> AL=00h, DS:BX -> DPB
+    ; Get Drive DPB: DL (0=def, 1=A:, 2=B:, 3=C: if HDD) -> AL=00h, DS:BX -> DPB
     push cs
     pop ds
     mov al, [cur_drive]
     test dl, dl
     jz .fn32_select
-    cmp dl, 3
-    jae .fn32_bad
+    cmp dl, [num_drives]
+    ja .fn32_bad
     mov al, dl
     dec al
 .fn32_select:
+    cmp byte [disk_is_hdd], 1
+    jne .fn32_chk_fdd
+    cmp al, [hdd_drv_num]
+    je .fn32_hdd
+.fn32_chk_fdd:
     test al, al
     jnz .fn32_b
-    cmp byte [disk_is_hdd], 1
-    jne .fn32_a_fdd
+    jmp .fn32_a_fdd
+.fn32_hdd:
     ; Sync HDD fields into dpb_a
     push ax
     push cx
@@ -3097,7 +3102,7 @@ int21_handler:
     sub al, 32
 .fn60_du:
     sub al, 'A'
-    cmp al, 2
+    cmp al, [cs:num_drives]
     jae .fn60_baddrv
     add si, 2
 .fn60_drv_ok:
@@ -3825,7 +3830,7 @@ int21_handler:
 .fn47_explicit:
     dec al
 .fn47_chk:
-    cmp al, 2
+    cmp al, [num_drives]
     jae .fn47_bad_drv
 
     ; Source = CS:cwd_paths + al * 64
@@ -4750,16 +4755,16 @@ int21_handler:
     jne .fn1b_have_drv
     test dl, dl
     jz .fn1b_have_drv
-    cmp dl, 3
-    jae .fn1b_bad
+    cmp dl, [num_drives]
+    ja .fn1b_bad
     mov al, dl
-    dec al                      ; 0=A:, 1=B:
+    dec al                      ; 0=A:, 1=B:, 2=C:
 .fn1b_have_drv:
-    test al, al
-    jnz .fn1b_fdd
     cmp byte [disk_is_hdd], 1
     jne .fn1b_fdd
-    ; HDD A: dynamic BPB values
+    cmp al, [hdd_drv_num]
+    jne .fn1b_fdd
+    ; HDD dynamic BPB values
     mov al, [disk_spc]
     mov cx, 512
     mov dx, [disk_max_cl]
@@ -6596,14 +6601,14 @@ exec_command:
     dec si
     mov [arg_ptr], si
 
-    ; Drive switch command: "A:" / "B:" (case-insensitive, already uppercased)
+    ; Drive switch command: "A:" / "B:" / "C:" (case-insensitive, already uppercased)
     cmp cx, 2
     jne .not_drv_sw
     cmp byte [tok_buf + 1], ':'
     jne .not_drv_sw
     mov al, [tok_buf]
     sub al, 'A'
-    cmp al, 2
+    cmp al, [num_drives]
     jae .not_drv_sw
     mov dl, al
     mov ah, 0x0E
@@ -6759,7 +6764,7 @@ do_dir:
     sub al, 32
 .dir_uc:
     sub al, 'A'
-    cmp al, 2
+    cmp al, [num_drives]
     jae .dir_bad_drv
     mov [cur_drive], al
     add si, 2
@@ -8497,9 +8502,12 @@ get_int1b_dev:
     mov al, [boot_dev]
     ret
 .fd1:
-    ; When booted from HDD (A:), FDD1 (unit 0 = 0x90) is mounted as B:
+    ; When booted from HDD (A:), FDD0 (unit 0 = 0x90) is mounted as B:
     cmp byte [disk_is_hdd], 1
+    jne .fd1_91
+    cmp byte [hdd_drv_num], 0
     je .hdd_b_fd0
+.fd1_91:
     mov al, 0x91
     ret
 .hdd_b_fd0:
@@ -8944,11 +8952,14 @@ find_free_root_slot:
     ret
 
 ; cl_to_lba_cx: AX = cluster (2..) -> AX = partition-relative LBA, CX = sectors/cluster
-; is_cur_hdd: ZF=1 iff booted from HDD (disk_is_hdd==1) AND cur_drive==0 (A:)
+; is_cur_hdd: ZF=1 iff HDD mounted (disk_is_hdd==1) AND cur_drive==hdd_drv_num
 is_cur_hdd:
     cmp byte [cs:disk_is_hdd], 1
     jne .no
-    cmp byte [cs:cur_drive], 0
+    push ax
+    mov al, [cs:cur_drive]
+    cmp al, [cs:hdd_drv_num]
+    pop ax
     ret
 .no:
     or ax, ax                   ; clear ZF? no, test non-zero:
@@ -8958,11 +8969,14 @@ is_cur_hdd:
     pop ax
     ret
 
-; is_cur_fat16: ZF=1 iff booted from FAT16 HDD AND cur_drive==0 (A:)
+; is_cur_fat16: ZF=1 iff FAT16 HDD mounted AND cur_drive==hdd_drv_num
 is_cur_fat16:
     cmp byte [cs:disk_is_fat16], 1
     jne .no
-    cmp byte [cs:cur_drive], 0
+    push ax
+    mov al, [cs:cur_drive]
+    cmp al, [cs:hdd_drv_num]
+    pop ax
     ret
 .no:
     push ax
@@ -9042,20 +9056,88 @@ cl_to_lba_cx:
     pop dx
     ret
 
-; init_hdd_bpb: parses partition BPB at disk_part_lba when disk_is_hdd == 1 (SPEC-0030)
+; init_hdd_bpb: parses partition BPB at disk_part_lba when disk_is_hdd == 1,
+; or probes IDE HDD (DA/UA=0x80) on FDD boot and mounts first active partition as C:.
 init_hdd_bpb:
-    cmp byte [cs:disk_is_hdd], 1
-    jne .done
     push ax
     push bx
     push cx
     push dx
+    push si
+    push di
+    push bp
+    push ds
     push es
+    cmp byte [cs:disk_is_hdd], 1
+    je .have_hdd
+    ; FDD boot: probe BIOS IDE geometry cache (0000:05F2=heads, 0000:05F4=spt)
+    xor ax, ax
+    mov ds, ax
+    mov bx, [0x05F2]            ; heads
+    mov si, [0x05F4]            ; spt
+    test bx, bx
+    jz .pop_done
+    test si, si
+    jz .pop_done
+    ; Read LBA 1 (PC-98 partition table) into TMP_SEG:0000 via INT 1Bh IDE LBA
+    push bx
+    push si
+    mov ax, TMP_SEG
+    mov es, ax
+    xor bp, bp
+    mov bx, 512
+    mov cx, 1                   ; LBA 1
+    xor dx, dx
+    mov ax, 0x0600              ; AL=00h (IDE), AH=06h (READ)
+    int 0x1B
+    pop si
+    pop bx
+    jc .pop_done
+    ; Scan 16 partition entries (32B each) for first active (mid != 0)
+    mov ax, TMP_SEG
+    mov es, ax
+    xor di, di
+    mov cx, 16
+.probe_pt:
+    test byte [es:di], 0x7F
+    jnz .probe_pt_ok
+    add di, 32
+    loop .probe_pt
+    jmp .pop_done
+.probe_pt_ok:
+    ; part_lba = (cyl * heads + head) * spt + sec
+    mov ax, [es:di + 10]
+    mul bx
+    xor ch, ch
+    mov cl, [es:di + 9]
+    add ax, cx
+    mul si
+    mov cl, [es:di + 8]
+    add ax, cx
+    mov [cs:disk_part_lo], ax
+    mov word [cs:disk_part_hi], 0
+    mov byte [cs:disk_is_hdd], 1
+    mov byte [cs:hdd_drv_num], 2    ; mount as C:
+    mov byte [cs:num_drives], 3
+    jmp .read_bpb
+.have_hdd:
+    mov byte [cs:hdd_drv_num], 0    ; booted from HDD -> A:
+    mov byte [cs:num_drives], 2
+.read_bpb:
+    ; Temporarily select hdd_drv_num so fd_read_sectors routes to HDD
+    mov al, [cs:cur_drive]
+    push ax
+    mov al, [cs:hdd_drv_num]
+    mov [cs:cur_drive], al
     xor ax, ax                  ; LBA 0 of partition = BPB
     mov cx, 1
     mov dx, TMP_SEG
     call fd_read_sectors
+    pop ax
+    mov [cs:cur_drive], al
     jc .pop_done
+    push cs
+    pop ds
     mov ax, TMP_SEG
     mov es, ax
     mov al, [es:0x0D]           ; sectors_per_cluster
@@ -9116,6 +9198,10 @@ init_hdd_bpb:
     mov byte [cs:disk_is_fat16], 1
 .pop_done:
     pop es
+    pop ds
+    pop bp
+    pop di
+    pop si
     pop dx
     pop cx
     pop bx
@@ -9438,7 +9524,7 @@ apply_path_drive:
     sub al, 32
 .uc:
     sub al, 'A'
-    cmp al, 2
+    cmp al, [cs:num_drives]
     jae .bad
     push ax
     mov al, [cs:cur_drive]
@@ -10368,6 +10454,8 @@ lfn_base_slot:      dw 0
 lfn_start_idx:      dw 0xFFFF
 disk_is_hdd:    db 0
 disk_is_fat16:  db 0
+hdd_drv_num:    db 0
+num_drives:     db 2
 disk_spc:       db 1
 disk_part_lo:   dw 0
 disk_part_hi:   dw 0
@@ -10908,7 +10996,7 @@ split_dir_and_pat:
     pop ax
     ret
 
-cwd_clusters:   dw 0, 0
+cwd_clusters:   dw 0, 0, 0
 ren_old_cl:  dw 0
 ren_old_idx: dw 0
 ren_ent_buf: times 32 db 0
@@ -11547,7 +11635,7 @@ fcb_is_delim:
 .yes:
     ret
 
-cwd_paths:      times 128 db 0
+cwd_paths:      times 192 db 0
 ff_dir_cl:      dw 0
 dir_scan_cl:    dw 0
 tmp_dir_cl:     dw 0

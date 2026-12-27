@@ -109,13 +109,13 @@ cmd_loop:
 .sa_done:
     mov [arg_ptr], si
 
-    ; Drive switch: "A:" or "B:"
+    ; Drive switch: "A:", "B:", or "C:"
     cmp word [tok_buf + 1], 0x003A  ; ':' followed by NUL
     jne .chk_builtins
     mov al, [tok_buf]
     cmp al, 'A'
     jb .chk_builtins
-    cmp al, 'B'
+    cmp al, 'C'
     ja .chk_builtins
     sub al, 'A'
     mov dl, al
