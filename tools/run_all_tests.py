@@ -50,6 +50,7 @@ BOOT_TESTS = [
     "tests/boot/run_exec_exe_unicorn.py",
     "tests/boot/run_tsr_unicorn.py",
     "tests/boot/run_indos_unicorn.py",
+    "tests/boot/run_truename_unicorn.py",
     "tests/boot/run_drive_b_unicorn.py",
     "tests/boot/run_drive_path_unicorn.py",
     "tests/boot/run_tmpfile_unicorn.py",

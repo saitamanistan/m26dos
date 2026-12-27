@@ -2126,23 +2126,220 @@ int21_handler:
     iret
 
 .fn_60:
-    ; TRUENAME: copy "A:\<name>" to ES:DI
-    push ax
+    ; TRUENAME: DS:SI = ASCIIZ input, ES:DI = 128B output buffer (SPEC-0037)
+    push bx
+    push cx
+    push dx
     push si
     push di
-    mov byte [es:di], 'A'
-    mov byte [es:di + 1], ':'
-    mov byte [es:di + 2], '\'
-    add di, 3
+    push ds
+
+    ; Copy caller DS:SI into CS:tn_src_buf (up to 127 bytes)
+    push es
+    push di
+    push cs
+    pop es
+    mov di, tn_src_buf
+    mov cx, 127
 .fn60_cp:
     lodsb
     stosb
     test al, al
-    jnz .fn60_cp
+    jz .fn60_cp_done
+    loop .fn60_cp
+    mov byte [es:di], 0
+.fn60_cp_done:
+    pop di                      ; restore caller DI
+    pop es                      ; restore caller ES
+    push cs
+    pop ds
+
+    ; Determine drive (0=A:, 1=B:)
+    mov si, tn_src_buf
+    mov al, [cur_drive]
+    cmp byte [si + 1], ':'
+    jne .fn60_drv_ok
+    mov al, [si]
+    cmp al, 'a'
+    jb .fn60_du
+    cmp al, 'z'
+    ja .fn60_du
+    sub al, 32
+.fn60_du:
+    sub al, 'A'
+    cmp al, 2
+    jae .fn60_baddrv
+    add si, 2
+.fn60_drv_ok:
+    ; Write "X:\" into ES:DI and keep root floor in BX
+    mov dl, al                  ; DL = target drive (0 or 1)
+    add al, 'A'
+    stosb
+    mov al, ':'
+    stosb
+    mov al, '\'
+    stosb
+    mov bx, di                  ; BX = floor just past "X:\"
+
+    ; If path is relative (doesn't start with '\' or '/'), seed from cwd_paths[DL]
+    mov al, [si]
+    cmp al, '\'
+    je .fn60_seg_loop
+    cmp al, '/'
+    je .fn60_seg_loop
+    push si
+    mov al, dl
+    xor ah, ah
+    mov cl, 6
+    shl ax, cl
+    mov si, cwd_paths
+    add si, ax
+.fn60_cwd_cp:
+    lodsb
+    test al, al
+    jz .fn60_cwd_done
+    cmp al, 'a'
+    jb .fn60_cwd_st
+    cmp al, 'z'
+    ja .fn60_cwd_st
+    sub al, 32
+.fn60_cwd_st:
+    stosb
+    jmp .fn60_cwd_cp
+.fn60_cwd_done:
+    pop si
+
+.fn60_seg_loop:
+    ; Skip separators
+    mov al, [si]
+    test al, al
+    jz .fn60_finish
+    cmp al, '\'
+    je .fn60_skip_sep
+    cmp al, '/'
+    je .fn60_skip_sep
+    jmp .fn60_read_seg
+.fn60_skip_sep:
+    inc si
+    jmp .fn60_seg_loop
+
+.fn60_read_seg:
+    ; Copy segment into tn_seg_buf (uppercase ASCII, DBCS trail safe)
+    push di
+    push es
+    push cs
+    pop es
+    mov di, tn_seg_buf
+    mov cx, 63
+.fn60_rseg:
+    mov al, [si]
+    test al, al
+    jz .fn60_rseg_end
+    cmp al, '\'
+    je .fn60_rseg_end
+    cmp al, '/'
+    je .fn60_rseg_end
+    inc si
+    ; DBCS lead byte check (CP932: 81..9F, E0..FC)
+    cmp al, 0x81
+    jb .fn60_asc
+    cmp al, 0x9F
+    jbe .fn60_dbcs
+    cmp al, 0xE0
+    jb .fn60_asc
+    cmp al, 0xFC
+    ja .fn60_asc
+.fn60_dbcs:
+    stosb
+    dec cx
+    jz .fn60_rseg_end
+    mov al, [si]
+    test al, al
+    jz .fn60_rseg_end
+    inc si
+    stosb
+    loop .fn60_rseg
+    jmp .fn60_rseg_end
+.fn60_asc:
+    cmp al, 'a'
+    jb .fn60_asc_st
+    cmp al, 'z'
+    ja .fn60_asc_st
+    sub al, 32
+.fn60_asc_st:
+    stosb
+    loop .fn60_rseg
+.fn60_rseg_end:
+    mov byte [es:di], 0
+    pop es
+    pop di
+
+    ; Check "." and ".."
+    cmp byte [tn_seg_buf], '.'
+    jne .fn60_append
+    cmp byte [tn_seg_buf + 1], 0
+    je .fn60_seg_loop
+    cmp byte [tn_seg_buf + 1], '.'
+    jne .fn60_append
+    cmp byte [tn_seg_buf + 2], 0
+    jne .fn60_append
+    ; Pop previous segment (never below BX)
+.fn60_pop:
+    cmp di, bx
+    jbe .fn60_seg_loop
+    dec di
+    cmp byte [es:di], '\'
+    je .fn60_seg_loop
+    jmp .fn60_pop
+
+.fn60_append:
+    cmp di, bx
+    je .fn60_app_cp
+    cmp byte [es:di - 1], '\'
+    je .fn60_app_cp
+    mov al, '\'
+    stosb
+.fn60_app_cp:
+    push si
+    mov si, tn_seg_buf
+.fn60_app_l:
+    lodsb
+    test al, al
+    jz .fn60_app_done
+    stosb
+    jmp .fn60_app_l
+.fn60_app_done:
+    pop si
+    jmp .fn60_seg_loop
+
+.fn60_finish:
+    ; Trim trailing '\' unless at root floor BX
+    cmp di, bx
+    jbe .fn60_nul
+    cmp byte [es:di - 1], '\'
+    jne .fn60_nul
+    dec di
+.fn60_nul:
+    mov byte [es:di], 0
+    pop ds
     pop di
     pop si
-    pop ax
+    pop dx
+    pop cx
+    pop bx
     call iret_clr_cf
+    iret
+
+.fn60_baddrv:
+    mov word [last_err_ax], 0x000F
+    mov ax, 0x000F
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
     iret
 
 .fn_62:
@@ -8450,6 +8647,8 @@ str_echo_off: db "ECHO OFF", 0
 bat_line_buf: times CMD_MAX db 0
 hma_mode:    db 0
 kern_ss:     dw 0x9B00
+tn_src_buf: times 128 db 0
+tn_seg_buf: times 64 db 0
 cur_drive:   db 0
 indos_flag:  db 0
 hdl_saved_drv:    db 0
