@@ -1019,6 +1019,10 @@ int21_handler:
     je .fn_01
     cmp ah, 0x02
     je .fn_02
+    cmp ah, 0x03
+    je .fn_03
+    cmp ah, 0x04
+    je .fn_04
     cmp ah, 0x05
     je .fn_05
     cmp ah, 0x06
@@ -1196,6 +1200,21 @@ int21_handler:
     call kbd_echo_al
     pop ax
     mov al, dl
+    iret
+
+.fn_03:
+    ; AUX Input via PC-98 INT 19h AH=04h (SPEC-0049)
+    mov ah, 0x04
+    int 0x19
+    iret
+
+.fn_04:
+    ; AUX Output via PC-98 INT 19h AH=03h (SPEC-0049)
+    push ax
+    mov al, dl
+    mov ah, 0x03
+    int 0x19
+    pop ax
     iret
 
 .fn_05:
