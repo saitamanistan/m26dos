@@ -32,7 +32,9 @@ NEC PC-98 互換環境（`pc98-clean-bios`）の IDE HDD イメージ（`.hdi`, 
 - 起動時に `boot_dev == 0x80` かつ `BX == 0x4844` の場合、HDD モード（`disk_is_hdd = 1`, `disk_part_lba = CX:DX`）を有効化する。
 - BPB から `disk_bps`（512）、`disk_spc`、`disk_fat_lba`、`disk_fat_secs`、`disk_root_lba`、`disk_root_secs`、`disk_data_lba`、`disk_is_fat16`、`disk_max_cl` を初期化し、`INT 1Bh AL=00h AH=06h/05h`（LBA 形式）でセクタ I/O を行う。
 - FAT16 時は `FAT_SEG`（`9800:0000`）を **512 B 単一セクタ FAT16 キャッシュ**として使用し（`hdd_fat_cached_sec` / `hdd_fat_sec_dirty`）、1,024 クラスタ（1 MB）を超えるクラスタ番号（最大 32 MB / 16-bit LBA 範囲）へアクセス可能にする。
-- FDD 2HD ブート（`boot_dev != 0x80`）の既存動作は一切変更しない。
+- FDD 2HD ブート（`boot_dev != 0x80`）時も、カーネル初期化時に BIOS ワークエリア `0000:05F2h`（heads）/ `0000:05F4h`（spt）が非 0 であれば LBA 1 の PC-98 パーティションテーブルを `INT 1Bh AL=00h AH=06h` で読み取り、先頭アクティブパーティションが見つかれば **`C:`（`hdd_drv_num = 2`, `num_drives = 3`）** としてマウントする。
+- HDD ブート時は従来通り **`A:`（`hdd_drv_num = 0`, `num_drives = 2`）** としてマウントする。
+- HDD が検出されない FDD 2HD ブート時は `disk_is_hdd = 0`, `num_drives = 2` のままで既存動作を変更しない。
 
 ## 5. `UNVERIFIED`
 
