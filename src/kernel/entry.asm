@@ -1051,6 +1051,8 @@ int21_handler:
     je .fn_1f
     cmp ah, 0x25
     je .fn_25
+    cmp ah, 0x26
+    je .fn_26
     cmp ah, 0x2A
     je .fn_2a
     cmp ah, 0x2B
@@ -1137,6 +1139,8 @@ int21_handler:
     je .fn_53
     cmp ah, 0x54
     je .fn_54
+    cmp ah, 0x55
+    je .fn_55
     cmp ah, 0x56
     je .fn_56
     cmp ah, 0x57
@@ -2333,6 +2337,73 @@ int21_handler:
 
 .fn_50:
     mov [cs:cur_psp], bx
+    iret
+
+.fn_26:
+    ; Create New PSP at segment DX (SPEC-0046)
+    push ax
+    push cx
+    push si
+    push di
+    push ds
+    push es
+    mov ax, [cs:cur_psp]
+    mov ds, ax
+    mov es, dx
+    xor si, si
+    xor di, di
+    mov cx, 128
+    rep movsw                   ; copy 256 bytes from cur_psp:0000 -> DX:0000
+    ; Set INT 20h opcode at +00h
+    mov word [es:0x0000], 0x20CD
+    ; Save IVT INT 22h/23h/24h vectors at +0Ah..+15h
+    xor ax, ax
+    mov ds, ax
+    mov si, 0x0088
+    mov di, 0x000A
+    mov cx, 6
+    rep movsw
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    pop ax
+    iret
+
+.fn_55:
+    ; Create Child PSP at segment DX, mem_top=SI (SPEC-0046)
+    push ax
+    push cx
+    push si
+    push di
+    push ds
+    push es
+    mov ax, [cs:cur_psp]
+    mov ds, ax
+    mov es, dx
+    push si                     ; save mem_top
+    xor si, si
+    xor di, di
+    mov cx, 128
+    rep movsw
+    mov word [es:0x0000], 0x20CD
+    pop ax                      ; AX = mem_top
+    mov [es:0x0002], ax
+    mov ax, [cs:cur_psp]
+    mov [es:0x0016], ax         ; parent PSP
+    xor ax, ax
+    mov ds, ax
+    mov si, 0x0088
+    mov di, 0x000A
+    mov cx, 6
+    rep movsw
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    pop ax
     iret
 
 .fn_54:
