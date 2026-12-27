@@ -1067,6 +1067,8 @@ int21_handler:
     je int21_tsr_common
     cmp ah, 0x33
     je .fn_33
+    cmp ah, 0x34
+    je .fn_34
     cmp ah, 0x35
     je .fn_35
     cmp ah, 0x36
@@ -1427,6 +1429,13 @@ int21_handler:
 
 .fn_2e:
     mov [cs:verify_flag], al
+    iret
+
+.fn_34:
+    ; Get Address of InDOS Flag -> ES:BX = CS:indos_flag
+    push cs
+    pop es
+    mov bx, indos_flag
     iret
 
 .fn_33:
@@ -8442,6 +8451,7 @@ bat_line_buf: times CMD_MAX db 0
 hma_mode:    db 0
 kern_ss:     dw 0x9B00
 cur_drive:   db 0
+indos_flag:  db 0
 hdl_saved_drv:    db 0
 hdl_drv_switched: db 0
 flush_err:        db 0
