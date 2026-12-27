@@ -1155,6 +1155,10 @@ int21_handler:
     je .fn_5b
     cmp ah, 0x5C
     je .fn_5c
+    cmp ah, 0x5D
+    je .fn_5d
+    cmp ah, 0x5E
+    je .fn_5e
     cmp ah, 0x60
     je .fn_60
     cmp ah, 0x62
@@ -2655,6 +2659,51 @@ int21_handler:
     mov bh, 0x01                ; out of resource
     mov bl, 0x04                ; immediate clean exit
     mov ch, 0x01
+    iret
+
+.fn_5d:
+    ; Server Function Call (AL=06h Get SDA minimal ptr, SPEC-0048)
+    cmp al, 0x06
+    jne .fn5x_unsup
+    push cs
+    pop ds
+    mov si, indos_flag
+    xor cx, cx
+    xor dx, dx
+    call iret_clr_cf
+    iret
+
+.fn_5e:
+    ; Network (AL=00h Get Machine Name, SPEC-0048)
+    cmp al, 0x00
+    jne .fn5x_unsup
+    push cx
+    push si
+    push di
+    push ds
+    push es
+    push ds
+    pop es
+    mov di, dx
+    push cs
+    pop ds
+    mov si, net_machine_name
+    mov cx, 16
+    rep movsb
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    mov ch, 1                   ; valid
+    mov cl, 0                   ; NETBIOS number
+    call iret_clr_cf
+    iret
+
+.fn5x_unsup:
+    mov word [cs:last_err_ax], 0x0001
+    mov ax, 0x0001
+    call iret_set_cf
     iret
 
 .fn_60:
@@ -9468,6 +9517,7 @@ kern_ss:     dw 0x9B00
 tn_src_buf: times 128 db 0
 tn_seg_buf: times 64 db 0
 cur_drive:   db 0
+net_machine_name: db "M26DOS         ", 0
 indos_flag:  db 0
 lock_tab:    times (16 * 7) db 0 ; handle(2), off_lo(2), len_lo(2), used(1)
 cur_cp:     dw 932
