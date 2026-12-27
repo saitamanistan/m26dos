@@ -2091,29 +2091,108 @@ int21_handler:
     push cs
     pop ds
     mov si, sfn_raw_buf
-    call strip_path_prefix
-    mov di, ext_empty
-    call parse_sfn_name
+    call apply_path_drive
+    jc .fn56_nf_nr
     call load_fat_and_root
     jc .fn56_nf
-    call find_root_entry_idx
+    call resolve_sfn_parent_dir
     jc .fn56_nf
-    ; DX = dir_idx
-    push dx
+    call find_dir_sfn_entry
+    jc .fn56_nf
+    ; Save old dir cluster, old dir idx, and copy 32B entry to ren_ent_buf
+    mov ax, [cur_op_dir_cl]
+    mov [ren_old_cl], ax
+    mov [ren_old_idx], dx
+    push ds
+    push es
+    push es
+    pop ds                      ; DS:SI = source 32B entry
+    push cs
+    pop es
+    mov di, ren_ent_buf
+    mov cx, 16
+    rep movsw
+    pop es
+    pop ds
+
+    ; Copy new_raw_buf -> sfn_raw_buf and resolve new parent dir + new SFN
+    push es
+    push cs
+    pop es
     mov si, new_raw_buf
-    call strip_path_prefix
-    mov di, ext_empty
-    call parse_sfn_name
-    pop dx
-    mov ax, ROOT_SEG
-    mov es, ax
-    mov cl, 5
-    shl dx, cl
-    mov di, dx
+    mov di, sfn_raw_buf
+    mov cx, 64
+    rep movsb
+    pop es
+    call resolve_sfn_parent_dir
+    jc .fn56_nf
+    ; cur_op_dir_cl = new dir cluster, sfn_buf = new 11B SFN
+    mov ax, [cur_op_dir_cl]
+    cmp ax, [ren_old_cl]
+    jne .fn56_move
+
+    ; Same directory: overwrite 11B SFN in old entry
+    mov bx, [ren_old_idx]
+    call dir_read_entry         ; ES:SI -> old entry
+    jc .fn56_nf
+    mov di, si
     mov si, sfn_buf
     mov cx, 11
     rep movsb
+    cmp word [ren_old_cl], 0
+    je .fn56_same_root
+    call dir_flush_last_sub
+    jmp .fn56_ok
+.fn56_same_root:
+    mov ax, [ren_old_idx]
+    call mark_root_dirty_idx
     call sync_fat_and_root
+    jmp .fn56_ok
+
+.fn56_move:
+    ; Cross-directory move: allocate slot in new dir, copy 32B with new SFN
+    call find_free_dir_slot
+    jc .fn56_nf
+    ; DX = new_idx, ES:SI -> new slot
+    push si
+    push es
+    mov di, ren_ent_buf
+    push ds
+    pop es
+    mov si, sfn_buf
+    mov cx, 11
+    rep movsb                   ; write new SFN into ren_ent_buf+0
+    pop es
+    pop di                      ; ES:DI -> new slot
+    mov si, ren_ent_buf
+    mov cx, 16
+    rep movsw
+    cmp word [cur_op_dir_cl], 0
+    je .fn56_mv_new_root
+    call dir_flush_last_sub
+    jmp .fn56_mv_del_old
+.fn56_mv_new_root:
+    mov ax, dx
+    call mark_root_dirty_idx
+    call sync_fat_and_root
+
+.fn56_mv_del_old:
+    mov ax, [ren_old_cl]
+    mov bx, [ren_old_idx]
+    call dir_read_entry
+    jc .fn56_nf
+    mov byte [es:si], 0xE5
+    cmp word [ren_old_cl], 0
+    je .fn56_mv_old_root
+    call dir_flush_last_sub
+    jmp .fn56_ok
+.fn56_mv_old_root:
+    mov ax, [ren_old_idx]
+    call mark_root_dirty_idx
+    call sync_fat_and_root
+
+.fn56_ok:
+    call restore_path_drive
     xor ax, ax
     pop es
     pop ds
@@ -2124,6 +2203,8 @@ int21_handler:
     call iret_clr_cf
     iret
 .fn56_nf:
+    call restore_path_drive
+.fn56_nf_nr:
     mov word [last_err_ax], 0x0002
     mov ax, 0x0002
     pop es
@@ -10601,6 +10682,9 @@ split_dir_and_pat:
     ret
 
 cwd_clusters:   dw 0, 0
+ren_old_cl:  dw 0
+ren_old_idx: dw 0
+ren_ent_buf: times 32 db 0
 cur_op_dir_cl:     dw 0
 last_found_size_lo: dw 0
 dir_last_lba:       dw 0
