@@ -1043,6 +1043,24 @@ int21_handler:
     je .fn_0d
     cmp ah, 0x0E
     je .fn_0e
+    cmp ah, 0x0F
+    je .fn_0f
+    cmp ah, 0x10
+    je .fn_10
+    cmp ah, 0x11
+    je .fn_11_12
+    cmp ah, 0x12
+    je .fn_11_12
+    cmp ah, 0x13
+    je .fn_13
+    cmp ah, 0x14
+    je .fn_fcb_eof
+    cmp ah, 0x15
+    je .fn_10
+    cmp ah, 0x16
+    je .fn_16
+    cmp ah, 0x17
+    je .fn_17
     cmp ah, 0x19
     je .fn_19
     cmp ah, 0x1A
@@ -1053,10 +1071,24 @@ int21_handler:
     je .fn_1b
     cmp ah, 0x1F
     je .fn_1f
+    cmp ah, 0x21
+    je .fn_fcb_eof
+    cmp ah, 0x22
+    je .fn_10
+    cmp ah, 0x23
+    je .fn_23
+    cmp ah, 0x24
+    je .fn_10
     cmp ah, 0x25
     je .fn_25
     cmp ah, 0x26
     je .fn_26
+    cmp ah, 0x27
+    je .fn_fcb_eof
+    cmp ah, 0x28
+    je .fn_10
+    cmp ah, 0x29
+    je .fn_29
     cmp ah, 0x2A
     je .fn_2a
     cmp ah, 0x2B
@@ -2625,6 +2657,121 @@ int21_handler:
 
 .fn_50:
     mov [cs:cur_psp], bx
+    iret
+
+.fn_0f:
+    ; FCB Open: DS:DX = FCB -> AL=00h found / FFh not found (SPEC-0052)
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    call fcb_open_impl
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    iret
+
+.fn_10:
+    ; FCB Close / minimal OK
+    xor al, al
+    iret
+
+.fn_11_12:
+    ; FCB FindFirst/FindNext (minimal: not found)
+    mov al, 0xFF
+    iret
+
+.fn_fcb_eof:
+    ; FCB Read (minimal: EOF)
+    mov al, 0x01
+    iret
+
+.fn_13:
+    ; FCB Delete
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    call fcb_delete_impl
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    iret
+
+.fn_16:
+    ; FCB Create
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    call fcb_create_impl
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    iret
+
+.fn_17:
+    ; FCB Rename
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    call fcb_rename_impl
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    iret
+
+.fn_23:
+    ; FCB Get File Size
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    call fcb_filesize_impl
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    iret
+
+.fn_29:
+    ; FCB Parse Filename: DS:SI = str, ES:DI = FCB, AL = flags
+    call fcb_parse_impl
     iret
 
 .fn_26:
@@ -10956,6 +11103,405 @@ load_chain_to_seg:
     pop cx
     pop bx
     pop ax
+    ret
+
+; fcb_open_impl: DS:DX = caller FCB -> fills +0E/+10/+14/+16/+20, AL=00h/FFh (SPEC-0052)
+fcb_open_impl:
+    push ds
+    pop es
+    mov bx, dx                  ; ES:BX = caller FCB
+    call fcb_copy_sfn_to_buf
+    push es
+    push bx
+    push cs
+    pop ds
+    call load_fat_and_root
+    jc .nf_pop
+    call find_root_entry_idx
+    jc .nf_pop
+    ; DX = dir_idx
+    mov ax, ROOT_SEG
+    mov es, ax
+    mov cl, 5
+    shl dx, cl
+    mov di, dx
+    mov ax, [es:di + 28]        ; size_lo
+    mov cx, [es:di + 30]        ; size_hi
+    mov dx, [es:di + 22]        ; time
+    mov si, [es:di + 24]        ; date
+    pop bx
+    pop es                      ; ES:BX = caller FCB
+    mov word [es:bx + 0x0E], 128
+    mov [es:bx + 0x10], ax      ; size_lo
+    mov [es:bx + 0x12], cx      ; size_hi
+    mov [es:bx + 0x14], si      ; date
+    mov [es:bx + 0x16], dx      ; time
+    mov byte [es:bx + 0x20], 0  ; current record
+    xor al, al
+    ret
+.nf_pop:
+    add sp, 4
+    mov al, 0xFF
+    ret
+
+; fcb_copy_sfn_to_buf: DS:DX = caller FCB -> copies 11B from +1 to CS:sfn_buf
+fcb_copy_sfn_to_buf:
+    push ax
+    push cx
+    push si
+    push di
+    push es
+    push cs
+    pop es
+    mov si, dx
+    inc si
+    mov di, sfn_buf
+    mov cx, 11
+    rep movsb
+    pop es
+    pop di
+    pop si
+    pop cx
+    pop ax
+    ret
+
+; fcb_delete_impl: DS:DX = caller FCB -> AL=00h/FFh
+fcb_delete_impl:
+    call fcb_copy_sfn_to_buf
+    push cs
+    pop ds
+    call load_fat_and_root
+    jc .nf
+    call find_root_entry_idx
+    jc .nf
+    push dx
+    call free_fat12_chain
+    pop dx
+    mov ax, ROOT_SEG
+    mov es, ax
+    mov cl, 5
+    shl dx, cl
+    mov di, dx
+    mov byte [es:di], 0xE5
+    call sync_fat_and_root
+    xor al, al
+    ret
+.nf:
+    mov al, 0xFF
+    ret
+
+; fcb_create_impl: DS:DX = caller FCB -> AL=00h/FFh
+fcb_create_impl:
+    push ds
+    pop es                      ; ES = caller DS
+    mov bx, dx                  ; ES:BX = caller FCB
+    call fcb_copy_sfn_to_buf
+    push cs
+    pop ds
+    call load_fat_and_root
+    jc .nf
+    call find_root_entry_idx
+    jc .new
+    push dx
+    call free_fat12_chain
+    pop dx
+    jmp .init
+.new:
+    call find_free_root_slot
+    jc .nf
+.init:
+    push es
+    push bx
+    push dx
+    mov ax, ROOT_SEG
+    mov es, ax
+    mov ax, dx
+    mov cl, 5
+    shl ax, cl
+    mov di, ax
+    xor ax, ax
+    mov cx, 16
+    push di
+    rep stosw
+    pop di
+    mov si, sfn_buf
+    mov cx, 11
+    rep movsb
+    mov byte [es:di], 0x20      ; archive attr
+    pop dx
+    mov ax, dx
+    call mark_root_dirty_idx
+    call sync_fat_and_root
+    pop bx
+    pop es                      ; ES:BX = caller FCB
+    mov word [es:bx + 0x0E], 128
+    mov word [es:bx + 0x10], 0
+    mov word [es:bx + 0x12], 0
+    mov byte [es:bx + 0x20], 0
+    xor al, al
+    ret
+.nf:
+    mov al, 0xFF
+    ret
+
+; fcb_rename_impl: DS:DX = caller FCB (+01 old 11B, +11 new 11B) -> AL=00h/FFh
+fcb_rename_impl:
+    push ds
+    pop es
+    mov bx, dx                  ; ES:BX = caller FCB
+    call fcb_copy_sfn_to_buf
+    push es
+    push bx
+    push cs
+    pop ds
+    call load_fat_and_root
+    jc .nf_pop
+    call find_root_entry_idx
+    jc .nf_pop
+    ; DX = dir_idx
+    pop bx
+    pop es                      ; ES:BX = caller FCB
+    push dx
+    push es
+    pop ds                      ; DS:BX = caller FCB
+    push cs
+    pop es
+    mov si, bx
+    add si, 0x11                ; new 11B SFN
+    mov di, sfn_buf
+    mov cx, 11
+    rep movsb
+    push cs
+    pop ds
+    pop dx
+    mov ax, ROOT_SEG
+    mov es, ax
+    mov cl, 5
+    shl dx, cl
+    mov di, dx
+    mov si, sfn_buf
+    mov cx, 11
+    rep movsb
+    call sync_fat_and_root
+    xor al, al
+    ret
+.nf_pop:
+    add sp, 4
+    mov al, 0xFF
+    ret
+
+; fcb_filesize_impl: DS:DX = caller FCB -> sets +21..+24, AL=00h/FFh
+fcb_filesize_impl:
+    push ds
+    pop es
+    mov bx, dx                  ; ES:BX = caller FCB
+    call fcb_copy_sfn_to_buf
+    push es
+    push bx
+    push cs
+    pop ds
+    call load_fat_and_root
+    jc .nf_pop
+    call find_root_entry_idx
+    jc .nf_pop
+    mov ax, ROOT_SEG
+    mov es, ax
+    mov cl, 5
+    shl dx, cl
+    mov di, dx
+    mov ax, [es:di + 28]        ; size_lo
+    pop bx
+    pop es                      ; ES:BX = caller FCB
+    mov cx, [es:bx + 0x0E]      ; rec_size
+    test cx, cx
+    jnz .div_ok
+    mov cx, 128
+    mov [es:bx + 0x0E], cx
+.div_ok:
+    xor dx, dx
+    test ax, ax
+    jz .zero
+    add ax, cx
+    dec ax
+    div cx
+.zero:
+    mov [es:bx + 0x21], ax
+    mov word [es:bx + 0x23], 0
+    xor al, al
+    ret
+.nf_pop:
+    add sp, 4
+    mov al, 0xFF
+    ret
+
+; fcb_parse_impl: DS:SI = input str, ES:DI = 37B FCB, AL = flags
+; Returns AL=00h (no wild), 01h (wild), FFh (invalid drive), DS:SI past token
+fcb_parse_impl:
+    push bx
+    push cx
+    push dx
+    push di
+    mov bl, al                  ; BL = flags
+    xor bh, bh                  ; BH = wild flag (0 or 1)
+
+    ; Skip leading spaces/tabs if bit 0 set
+    test bl, 0x01
+    jz .no_skip
+.skip:
+    mov al, [si]
+    cmp al, ' '
+    je .sk_next
+    cmp al, 9
+    je .sk_next
+    jmp .no_skip
+.sk_next:
+    inc si
+    jmp .skip
+.no_skip:
+    ; Init drive=0 and 11 spaces
+    mov byte [es:di], 0
+    push di
+    inc di
+    mov cx, 11
+    mov al, ' '
+    rep stosb
+    pop di
+
+    ; Check optional "X:"
+    cmp byte [si + 1], ':'
+    jne .parse_name
+    mov al, [si]
+    cmp al, 'a'
+    jb .du
+    cmp al, 'z'
+    ja .du
+    sub al, 32
+.du:
+    cmp al, 'A'
+    jb .bad_drv
+    cmp al, 'B'
+    ja .bad_drv
+    sub al, 'A' - 1             ; 1=A:, 2=B:
+    mov [es:di], al
+    add si, 2
+
+.parse_name:
+    mov cx, 0                   ; pos in base (0..7)
+.n_loop:
+    mov al, [si]
+    call fcb_is_delim
+    je .done
+    cmp al, '.'
+    je .parse_ext_start
+    inc si
+    cmp al, '*'
+    je .n_star
+    cmp al, '?'
+    jne .n_char
+    mov bh, 1
+.n_char:
+    cmp al, 'a'
+    jb .n_st
+    cmp al, 'z'
+    ja .n_st
+    sub al, 32
+.n_st:
+    cmp cx, 8
+    jae .n_loop
+    push bx
+    mov bx, cx
+    mov [es:di + 1 + bx], al
+    pop bx
+    inc cx
+    jmp .n_loop
+.n_star:
+    mov bh, 1
+.n_star_l:
+    cmp cx, 8
+    jae .n_loop
+    push bx
+    mov bx, cx
+    mov byte [es:di + 1 + bx], '?'
+    pop bx
+    inc cx
+    jmp .n_star_l
+
+.parse_ext_start:
+    inc si
+    xor cx, cx
+.e_loop:
+    mov al, [si]
+    call fcb_is_delim
+    je .done
+    cmp al, '.'
+    je .done
+    inc si
+    cmp al, '*'
+    je .e_star
+    cmp al, '?'
+    jne .e_char
+    mov bh, 1
+.e_char:
+    cmp al, 'a'
+    jb .e_st
+    cmp al, 'z'
+    ja .e_st
+    sub al, 32
+.e_st:
+    cmp cx, 3
+    jae .e_loop
+    push bx
+    mov bx, cx
+    mov [es:di + 9 + bx], al
+    pop bx
+    inc cx
+    jmp .e_loop
+.e_star:
+    mov bh, 1
+.e_star_l:
+    cmp cx, 3
+    jae .e_loop
+    push bx
+    mov bx, cx
+    mov byte [es:di + 9 + bx], '?'
+    pop bx
+    inc cx
+    jmp .e_star_l
+
+.done:
+    mov al, bh
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    ret
+.bad_drv:
+    mov al, 0xFF
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    ret
+
+fcb_is_delim:
+    cmp al, 0
+    je .yes
+    cmp al, ' '
+    je .yes
+    cmp al, 9
+    je .yes
+    cmp al, 0x0D
+    je .yes
+    cmp al, 0x0A
+    je .yes
+    cmp al, '/'
+    je .yes
+    cmp al, '\'
+    je .yes
+    cmp al, ','
+    je .yes
+    cmp al, ';'
+.yes:
     ret
 
 cwd_paths:      times 128 db 0
