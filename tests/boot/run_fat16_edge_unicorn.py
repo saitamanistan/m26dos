@@ -51,6 +51,68 @@ start:
     cmp byte [buf + 1023], 'B'
     jne fail_b1023
 
+    ; Reopen and test AH=42h LSEEK across 512B cluster boundary (0x1000 -> 0x1001)
+    mov ax, 0x3D00
+    mov dx, fname
+    int 0x21
+    jc fail_open
+    mov bx, ax
+
+    ; SEEK_SET to 512 (start of cluster 0x1001 -> must read 'B')
+    mov ax, 0x4200
+    xor cx, cx
+    mov dx, 512
+    int 0x21
+    jc fail_seek
+    cmp ax, 512
+    jne fail_seek
+    mov ah, 0x3F
+    mov cx, 4
+    mov dx, sbuf
+    int 0x21
+    jc fail_seek
+    cmp ax, 4
+    jne fail_seek
+    cmp byte [sbuf], 'B'
+    jne fail_seek
+    cmp byte [sbuf + 3], 'B'
+    jne fail_seek
+
+    ; SEEK_END to -4 (1020 -> must read 'B')
+    mov ax, 0x4202
+    mov cx, 0xFFFF
+    mov dx, -4
+    int 0x21
+    jc fail_seek
+    cmp ax, 1020
+    jne fail_seek
+    mov ah, 0x3F
+    mov cx, 4
+    mov dx, sbuf
+    int 0x21
+    jc fail_seek
+    cmp ax, 4
+    jne fail_seek
+    cmp byte [sbuf], 'B'
+    jne fail_seek
+
+    ; SEEK_SET back to 0 (cluster 0x1000 -> must read 'A')
+    mov ax, 0x4200
+    xor cx, cx
+    xor dx, dx
+    int 0x21
+    jc fail_seek
+    mov ah, 0x3F
+    mov cx, 4
+    mov dx, sbuf
+    int 0x21
+    jc fail_seek
+    cmp byte [sbuf], 'A'
+    jne fail_seek
+
+    mov ah, 0x3E
+    int 0x21
+
     mov dx, msg_ok
     jmp done
 fail_open:  mov dx, msg_fopen
@@ -66,6 +128,8 @@ fail_b511:  mov dx, msg_fb511
 fail_b512:  mov dx, msg_fb512
     jmp done
 fail_b1023: mov dx, msg_fb1023
+    jmp done
+fail_seek:  mov dx, msg_fseek
 done:
     mov ah, 0x09
     int 0x21
@@ -81,6 +145,8 @@ msg_fb0:    db "F16EDGE:FAIL_B0", 0x0D, 0x0A, "$"
 msg_fb511:  db "F16EDGE:FAIL_B511", 0x0D, 0x0A, "$"
 msg_fb512:  db "F16EDGE:FAIL_B512", 0x0D, 0x0A, "$"
 msg_fb1023: db "F16EDGE:FAIL_B1023", 0x0D, 0x0A, "$"
+msg_fseek:  db "F16EDGE:FAIL_SEEK", 0x0D, 0x0A, "$"
+sbuf:       times 4 db 0
 buf:        times 1024 db 0
 """
 

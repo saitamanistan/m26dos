@@ -1944,6 +1944,7 @@ int21_handler:
     je .fn42_cur
     cmp al, 2
     je .fn42_end
+    call restore_hdl_drv
     jmp .fn42_bad
 .fn42_set:
     mov ax, dx
@@ -1957,17 +1958,16 @@ int21_handler:
     add ax, dx
 .fn42_apply:
     mov [si + 8], ax            ; new pos_lo
-    ; Recompute curr_cluster by stepping (pos_lo / 1024) clusters from first_cluster
+    ; Recompute curr_cluster by stepping (pos_lo / cluster_bytes) clusters from first_cluster
     push ax
     push cx
-    mov cx, ax
-    mov al, 10
-    push ax
-    mov cl, 10
+    push dx
+    call get_cluster_bytes
+    mov bx, ax                  ; BX = cluster bytes (1024 on 2HD FDD, 512*spc on HDD)
+    xor dx, dx
     mov ax, [si + 8]
-    shr ax, cl
-    mov cx, ax                  ; cluster steps
-    pop ax
+    div bx                      ; AX = cluster steps
+    mov cx, ax
     mov ax, [si + 2]            ; first_cluster
     test cx, cx
     jz .fn42_cl_done
@@ -1981,6 +1981,7 @@ int21_handler:
     loop .fn42_step
 .fn42_cl_done:
     mov [si + 4], ax
+    pop dx
     pop cx
     pop ax
     call restore_hdl_drv
