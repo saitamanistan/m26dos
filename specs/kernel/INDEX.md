@@ -115,7 +115,7 @@
 | `43h` | ファイル属性取得/設定 (`CHMOD`) | P0 | **Implemented** | `4300h`/`4301h` (`spec-21-attr-tmp.md`, `DOSCHK4`) |
 | `44h` | デバイス `IOCTL` | P1 | **Implemented** | `00h/01h/06h/07h/08h/09h/0Ah/0Bh/0Dh(60h)` 実装（PR #37, #51、`spec-21-ioctl.md`） |
 | `45h` | ハンドル複製 (`DUP`) | P1 | **Implemented** | `ftab` 12B 実複製・新ハンドル返却（PR #34） |
-| `46h` | ハンドル強制複製 (`DUP2`) | P1 | **Partial** | `ftab` 12B 実複製対応（PR #34、標準ハンドル `0..4` リダイレクト未拡張） |
+| `46h` | ハンドル強制複製 (`DUP2`) | P1 | **Implemented** | `ftab` 12B 実複製・標準出力/エラー(`1`/`2`)リダイレクト対応（PR #34, #53） |
 | `47h` | カレントディレクトリ取得 | P0 | **Implemented** | |
 | `4Eh` | ファイル検索開始 (`FindFirst`) | P0 | **Implemented** | サブディレクトリ・ドライブプレフィックス対応 |
 | `4Fh` | ファイル検索継続 (`FindNext`) | P0 | **Implemented** | |

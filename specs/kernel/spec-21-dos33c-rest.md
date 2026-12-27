@@ -19,7 +19,7 @@ PC-9800 MS-DOS 3.3C 基準の残り主要システムコール（ディレクト
 | `3Ah` | `RMDIR` | `DS:DX` = ASCIIZ 名 | `attr=0x10` かつ空ディレクトリ（`.`/`..` のみ）なら `0xE5`・クラスタ解放・同期、`CF=0` | `AX=0003h` / `0005h` |
 | `3Bh` | `CHDIR` | `DS:DX` = ASCIIZ パス | `"\\"`, `"/"`, `"."`, `"A:\\"` または存在する dir → `CF=0` | `AX=0003h` |
 | `45h` | `DUP` | `BX` = handle | `BX=0..4`: `CF=0, AX=BX`。`BX>=5`（使用中）: 空き `ftab` スロットへ 12B 複製し新ハンドル `AX`（`!= BX`）を返す、`CF=0` | 無効: `AX=0006h` / 空きなし: `AX=0004h`, `CF=1` |
-| `46h` | `DUP2` | `BX` = handle, `CX` = target | `BX==CX` なら `CF=0`。`BX>=5 && CX>=5`: `ftab[BX-5]` を `ftab[CX-5]` へ複製し `CF=0`。その他有効 `0..FTAB_MAX_HDL`: `CF=0` | 無効: `AX=0006h, CF=1` |
+| `46h` | `DUP2` | `BX` = handle, `CX` = target | `BX==CX` なら `CF=0`。`BX>=5 && CX>=5`: `ftab[BX-5]` を `ftab[CX-5]` へ複製。**`CX=1/2` かつ `BX>=5`**: 標準出力/エラー出力を `BX` へリダイレクト（`AH=40h` が `BX` へ書き込む）。`CX=1/2` かつ `BX=CX` ならコンソールへ復帰 | 無効: `AX=0006h, CF=1` |
 | `5Bh` | 新規ファイル作成 | `DS:DX` = ASCIIZ 名, `CX` = attr | 既存なし → 作成しハンドル返却 (`CF=0`) | 既存あり → `AX=0050h, CF=1` |
 
 ## 3. `UNVERIFIED`

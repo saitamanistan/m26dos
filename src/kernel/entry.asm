@@ -1686,9 +1686,18 @@ int21_handler:
 .fn_40:
     ; WRITE: BX=handle, CX=count, DS:DX=caller buf -> AX=bytes written
     cmp bx, 1
+    jne .fn40_chk2
+    cmp word [cs:redir_hdl_1], 0xFFFF
     je .fn40_con
+    mov bx, [cs:redir_hdl_1]
+    jmp .fn40_file
+.fn40_chk2:
     cmp bx, 2
+    jne .fn40_file
+    cmp word [cs:redir_hdl_2], 0xFFFF
     je .fn40_con
+    mov bx, [cs:redir_hdl_2]
+.fn40_file:
 
     push bx
     push cx
@@ -5037,12 +5046,38 @@ int21_handler:
     ja .fn45_bad
     cmp cx, FTAB_MAX_HDL
     ja .fn45_bad
+    cmp cx, 1
+    je .fn46_r1
+    cmp cx, 2
+    je .fn46_r2
     cmp bx, cx
     je .fn46_ok
     cmp bx, 5
     jb .fn46_ok
     cmp cx, 5
     jb .fn46_ok
+    jmp .fn46_ftab_copy
+.fn46_r1:
+    cmp bx, 5
+    jae .fn46_r1_set
+    mov word [cs:redir_hdl_1], 0xFFFF
+    call iret_clr_cf
+    iret
+.fn46_r1_set:
+    mov [cs:redir_hdl_1], bx
+    call iret_clr_cf
+    iret
+.fn46_r2:
+    cmp bx, 5
+    jae .fn46_r2_set
+    mov word [cs:redir_hdl_2], 0xFFFF
+    call iret_clr_cf
+    iret
+.fn46_r2_set:
+    mov [cs:redir_hdl_2], bx
+    call iret_clr_cf
+    iret
+.fn46_ftab_copy:
     push bx
     push cx
     push si
@@ -5433,6 +5468,14 @@ int21_handler:
     jb .fn3e_bad
     cmp bx, FTAB_MAX_HDL
     ja .fn3e_bad
+    cmp bx, [cs:redir_hdl_1]
+    jne .fn3e_chk_r2
+    mov word [cs:redir_hdl_1], 0xFFFF
+.fn3e_chk_r2:
+    cmp bx, [cs:redir_hdl_2]
+    jne .fn3e_do
+    mov word [cs:redir_hdl_2], 0xFFFF
+.fn3e_do:
     sub bx, 5
     mov al, 12
     mul bl
@@ -8006,6 +8049,8 @@ try_exec_com:
 
 ; reset_proc_state: clears open handle table (ftab) and resets DTA to PSP_SEG:0080h.
 reset_proc_state:
+    mov word [cs:redir_hdl_1], 0xFFFF
+    mov word [cs:redir_hdl_2], 0xFFFF
     push ax
     push cx
     push di
@@ -9849,6 +9894,8 @@ tn_seg_buf: times 64 db 0
 cur_drive:   db 0
 net_machine_name: db "M26DOS         ", 0
 con_dev_info: db 0x83
+redir_hdl_1: dw 0xFFFF
+redir_hdl_2: dw 0xFFFF
 indos_flag:  db 0
 lock_tab:    times (16 * 7) db 0 ; handle(2), off_lo(2), len_lo(2), used(1)
 cur_cp:     dw 932
