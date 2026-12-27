@@ -4526,35 +4526,29 @@ int21_handler:
     mov ax, [es:bx + 4]
     mov [cs:exec_cmd_seg], ax
 
-    ; Strip path prefix from caller DS:DX and copy filename into CS:tok_buf
+    ; Copy full path (drive + subdir + filename) from caller DS:DX into CS:sfn_raw_buf
     mov si, dx
-    call strip_path_prefix
     push cs
     pop es
-    mov di, tok_buf
-    mov cx, 15
+    mov di, sfn_raw_buf
+    mov cx, 63
 .fn_4b_cpy:
     lodsb
+    stosb
     test al, al
     jz .fn_4b_cpy_end
-    cmp al, 'a'
-    jb .fn_4b_st
-    cmp al, 'z'
-    ja .fn_4b_st
-    sub al, 32
-.fn_4b_st:
-    stosb
     loop .fn_4b_cpy
-.fn_4b_cpy_end:
     mov byte [es:di], 0
+.fn_4b_cpy_end:
     push cs
     pop ds
-    mov si, tok_buf
-    mov di, ext_empty
-    call parse_sfn_name
+    call apply_path_drive
+    jc .fn_4b_notfound_nr
     call load_fat_and_root
     jc .fn_4b_notfound
-    call find_root_entry
+    call resolve_sfn_parent_dir
+    jc .fn_4b_notfound
+    call find_dir_sfn_entry
     jc .fn_4b_notfound
 
     ; AX = first cluster; pick child PSP at mcb_next_seg
@@ -4584,6 +4578,7 @@ int21_handler:
     jmp .fn_4b_load
 
 .fn_4b_loaded:
+    call restore_path_drive
     ; Save parent stack pointer + parent MCB/PSP
     mov [exec_parent_ss], ss
     mov [exec_parent_sp], sp
@@ -4716,10 +4711,13 @@ int21_handler:
     retf
 
 .fn_4b_notfound:
+    call restore_path_drive
+.fn_4b_notfound_nr:
     mov word [cs:last_err_ax], 0x0002
     mov ax, 0x0002
     jmp .fn_4b_err
 .fn_4b_oom:
+    call restore_path_drive
     mov word [cs:last_err_ax], 0x0008
     mov ax, 0x0008
 .fn_4b_err:
@@ -8092,15 +8090,25 @@ do_type:
     int 0x21
     ret
 
-; try_exec_com: tries to run tok_buf (+ ".COM" default) from root dir.
+; try_exec_com: tries to run tok_buf (+ ".COM" default) with optional drive/dir prefix.
 ; Returns CF=1 if not found (caller prints Bad command).
 try_exec_com:
+    push es
+    push cs
+    pop es
     mov si, tok_buf
-    mov di, ext_com
-    call parse_sfn_name
+    mov di, sfn_raw_buf
+    mov cx, 16
+    rep movsb
+    pop es
+    call apply_path_drive
+    jc .not_found_nr
     call load_fat_and_root
     jc .not_found
-    call find_root_entry
+    mov di, ext_com
+    call resolve_sfn_parent_dir_ext
+    jc .not_found
+    call find_dir_sfn_entry
     jc .not_found
 
     ; Load cluster chain into cur_base_psp+0x10 with upper-bound check
@@ -8129,6 +8137,7 @@ try_exec_com:
     jmp .load_loop
 
 .loaded:
+    call restore_path_drive
     ; MS-DOS compatibility: auto-dispatch MZ/ZM header inside a .COM file
     push es
     mov ax, [cur_base_psp]
@@ -8191,6 +8200,8 @@ try_exec_com:
     retf
 
 .not_found:
+    call restore_path_drive
+.not_found_nr:
     stc
     ret
 
@@ -8252,15 +8263,25 @@ copy_psp_cmdline:
     pop ax
     ret
 
-; try_exec_exe: loads and runs an MZ .EXE (default ext "EXE") from root dir.
+; try_exec_exe: loads and runs an MZ .EXE (default ext "EXE") with optional drive/dir prefix.
 ; Zero-copy load at PSP_SEG+0x10; image_seg = PSP_SEG+0x10 + e_cparhdr.
 try_exec_exe:
+    push es
+    push cs
+    pop es
     mov si, tok_buf
-    mov di, ext_exe
-    call parse_sfn_name
+    mov di, sfn_raw_buf
+    mov cx, 16
+    rep movsb
+    pop es
+    call apply_path_drive
+    jc .not_found_nr
     call load_fat_and_root
     jc .not_found
-    call find_root_entry
+    mov di, ext_exe
+    call resolve_sfn_parent_dir_ext
+    jc .not_found
+    call find_dir_sfn_entry
     jc .not_found
 
     ; Load entire .EXE cluster chain into PSP_SEG+0x10 (0070:0000)
@@ -8285,6 +8306,7 @@ try_exec_exe:
     jmp .load_loop
 
 .loaded:
+    call restore_path_drive
     push es
     mov ax, PSP_SEG + 0x10
     mov es, ax
@@ -8379,6 +8401,8 @@ try_exec_exe:
     retf
 
 .not_found:
+    call restore_path_drive
+.not_found_nr:
     stc
     ret
 
@@ -10899,8 +10923,17 @@ dir_flush_last_sub:
     ret
 
 ; resolve_sfn_parent_dir: splits CS:sfn_raw_buf, resolves parent dir cluster,
-; sets [cur_op_dir_cl], and parses filename into sfn_buf. CF=1 if dir missing.
+; sets [cur_op_dir_cl], and parses filename into sfn_buf (default ext empty).
+; CF=1 if dir missing.
 resolve_sfn_parent_dir:
+    push di
+    mov di, ext_empty
+    call resolve_sfn_parent_dir_ext
+    pop di
+    ret
+
+; resolve_sfn_parent_dir_ext: same as resolve_sfn_parent_dir with DI = default ext ptr.
+resolve_sfn_parent_dir_ext:
     push si
     push di
     call split_dir_and_pat
@@ -10916,7 +10949,8 @@ resolve_sfn_parent_dir:
     call get_cwd_cl_ax
 .got_cl:
     mov [cur_op_dir_cl], ax
-    mov di, ext_empty
+    pop di
+    push di
     call parse_sfn_name
     mov ax, [cur_op_dir_cl]
     clc

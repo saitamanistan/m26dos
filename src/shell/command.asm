@@ -406,12 +406,68 @@ do_exec:
     mov bx, epb
     mov ax, 0x4B00
     int 0x21
-    jc .exec_bad
-    ret
+    jnc .exec_ok
+
+    ; If filename part has no extension, retry with .COM then .EXE
+    mov si, tok_buf
+    xor ah, ah                  ; AH=1 if '.' seen in basename
+.chk_ext:
+    lodsb
+    test al, al
+    jz .chk_ext_done
+    cmp al, '\'
+    je .chk_ext_reset
+    cmp al, '/'
+    je .chk_ext_reset
+    cmp al, ':'
+    je .chk_ext_reset
+    cmp al, '.'
+    jne .chk_ext
+    mov ah, 1
+    jmp .chk_ext
+.chk_ext_reset:
+    xor ah, ah
+    jmp .chk_ext
+.chk_ext_done:
+    test ah, ah
+    jnz .exec_bad
+
+    ; Copy tok_buf -> exec_buf, append ".COM"
+    mov si, tok_buf
+    mov di, exec_buf
+.cp_exec:
+    lodsb
+    test al, al
+    jz .cp_exec_done
+    stosb
+    jmp .cp_exec
+.cp_exec_done:
+    push di                     ; save extension position
+    mov si, ext_com
+    mov cx, 5
+    rep movsb
+    mov dx, exec_buf
+    mov bx, epb
+    mov ax, 0x4B00
+    int 0x21
+    pop di
+    jnc .exec_ok
+
+    ; Try ".EXE"
+    mov si, ext_exe
+    mov cx, 5
+    rep movsb
+    mov dx, exec_buf
+    mov bx, epb
+    mov ax, 0x4B00
+    int 0x21
+    jnc .exec_ok
+
 .exec_bad:
     mov dx, msg_bad_cmd
     mov ah, 0x09
     int 0x21
+.exec_ok:
     ret
 
 ; str_eq: DS:SI == DS:DI (NUL-terminated) -> ZF=1 if equal
@@ -497,12 +553,15 @@ kw_chdir:       db "CHDIR", 0
 kw_type:        db "TYPE", 0
 kw_date:        db "DATE", 0
 kw_time:        db "TIME", 0
+ext_com:        db ".COM", 0
+ext_exe:        db ".EXE", 0
 
 arg_ptr:        dw 0
 file_handle:    dw 0
 cwd_buf:        times 64 db 0
 line_buf:       times 82 db 0
 tok_buf:        times 34 db 0
+exec_buf:       times 40 db 0
 child_tail:     times 64 db 0
 dta_buf:        times 48 db 0
 io_buf:         times 128 db 0

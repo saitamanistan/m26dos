@@ -79,6 +79,7 @@ HDD_TESTS = [
     "tests/boot/run_hdd_boot_unicorn.py",
     "tests/boot/run_fat16_edge_unicorn.py",
     "tests/boot/run_cross_drive_tmpfile_unicorn.py",
+    "tests/boot/run_cross_drive_exec_unicorn.py",
     "tests/boot/run_alloc_info_unicorn.py",
 ]
 
