@@ -1208,10 +1208,101 @@ int21_handler:
     iret
 
 .fn_5c:
-    ; Record lock/unlock (single-tasking minimal contract, SPEC-0035)
+    ; Record lock/unlock with 16-slot overlap tracking (SPEC-0047)
+    ; AL=00h lock, AL=01h unlock, BX=handle, DX=offset_lo, DI=len_lo
     cmp bx, FTAB_MAX_HDL
     ja .fn5c_bad
+    cmp al, 0x01
+    ja .fn5c_badfn
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ax                     ; save AL (0=lock, 1=unlock)
+    test al, al
+    jnz .fn5c_unlock
+
+    ; Lock: reject overlapping active range on same handle
+    mov si, lock_tab
+    mov cx, 16
+.fn5c_ovl:
+    cmp byte [cs:si + 6], 1
+    jne .fn5c_ovl_next
+    cmp [cs:si], bx
+    jne .fn5c_ovl_next
+    ; Check overlap: new_start < ex_end && ex_start < new_end
+    mov ax, [cs:si + 2]         ; ex_start
+    add ax, [cs:si + 4]         ; ex_end
+    cmp dx, ax
+    jae .fn5c_ovl_next          ; new_start >= ex_end -> ok
+    mov ax, dx
+    add ax, di                  ; new_end
+    cmp [cs:si + 2], ax
+    jae .fn5c_ovl_next          ; ex_start >= new_end -> ok
+    jmp .fn5c_viol
+.fn5c_ovl_next:
+    add si, 7
+    loop .fn5c_ovl
+
+    ; Find free slot
+    mov si, lock_tab
+    mov cx, 16
+.fn5c_free:
+    cmp byte [cs:si + 6], 0
+    je .fn5c_store
+    add si, 7
+    loop .fn5c_free
+    jmp .fn5c_viol
+.fn5c_store:
+    mov [cs:si], bx
+    mov [cs:si + 2], dx
+    mov [cs:si + 4], di
+    mov byte [cs:si + 6], 1
+    jmp .fn5c_ok
+
+.fn5c_unlock:
+    mov si, lock_tab
+    mov cx, 16
+.fn5c_ufind:
+    cmp byte [cs:si + 6], 1
+    jne .fn5c_unext
+    cmp [cs:si], bx
+    jne .fn5c_unext
+    cmp [cs:si + 2], dx
+    jne .fn5c_unext
+    cmp [cs:si + 4], di
+    jne .fn5c_unext
+    mov byte [cs:si + 6], 0
+    jmp .fn5c_ok
+.fn5c_unext:
+    add si, 7
+    loop .fn5c_ufind
+
+.fn5c_viol:
+    pop ax
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    mov word [cs:last_err_ax], 0x0021
+    mov ax, 0x0021              ; lock violation
+    call iret_set_cf
+    iret
+.fn5c_ok:
+    pop ax
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
     call iret_clr_cf
+    iret
+.fn5c_badfn:
+    mov word [cs:last_err_ax], 0x0001
+    mov ax, 0x0001
+    call iret_set_cf
     iret
 .fn5c_bad:
     mov word [cs:last_err_ax], 0x0006
@@ -9378,6 +9469,7 @@ tn_src_buf: times 128 db 0
 tn_seg_buf: times 64 db 0
 cur_drive:   db 0
 indos_flag:  db 0
+lock_tab:    times (16 * 7) db 0 ; handle(2), off_lo(2), len_lo(2), used(1)
 cur_cp:     dw 932
 ext_cntry_cp: dw 0
 ext_cntry_buf:
