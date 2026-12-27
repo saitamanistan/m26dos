@@ -2095,10 +2095,99 @@ int21_handler:
     iret
 
 .fn_57:
-    ; Get/Set file date/time (AL=00h Get)
-    xor cx, cx
-    xor dx, dx
+    ; Get/Set file date/time: AL=00h Get -> CX=time, DX=date; AL=01h Set
+    push bx
+    push si
+    push ds
+    push es
+    push cs
+    pop ds
+
+    cmp bx, 5
+    jb .fn57_badhdl
+    cmp bx, FTAB_MAX_HDL
+    ja .fn57_badhdl
+    cmp al, 0x01
+    ja .fn57_badfn
+
+    push ax                     ; save AL (0 or 1)
+    sub bx, 5
+    mov al, 12
+    mul bl
+    mov si, ftab
+    add si, ax
+    pop ax
+    cmp byte [si], 0
+    je .fn57_badhdl
+    mov bx, [si + 10]           ; dir_idx
+    cmp bx, 192
+    jae .fn57_badhdl
+
+    push ax
+    mov al, [si + 1]            ; handle drive
+    call switch_to_hdl_drv
+    call load_fat_and_root
+    pop ax
+    jc .fn57_ioerr
+
+    push ax                     ; save AL
+    mov ax, ROOT_SEG
+    mov es, ax
+    mov ax, bx
+    push cx
+    mov cl, 5
+    shl ax, cl
+    pop cx
+    mov bx, ax                  ; ES:BX = dir entry
+    pop ax
+
+    test al, al
+    jnz .fn57_set
+    ; Get: CX = time (+22), DX = date (+24)
+    mov cx, [es:bx + 22]
+    mov dx, [es:bx + 24]
+    call restore_hdl_drv
+    pop es
+    pop ds
+    pop si
+    pop bx
     call iret_clr_cf
+    iret
+.fn57_set:
+    mov [es:bx + 22], cx
+    mov [es:bx + 24], dx
+    mov ax, [si + 10]
+    call mark_root_dirty_idx
+    cmp byte [cs:hdl_drv_switched], 1
+    jne .fn57_no_flush
+    call flush_dirty_meta
+    jc .fn57_ioerr
+.fn57_no_flush:
+    call restore_hdl_drv
+    pop es
+    pop ds
+    pop si
+    pop bx
+    call iret_clr_cf
+    iret
+.fn57_ioerr:
+    call restore_hdl_drv
+    mov word [last_err_ax], 0x0005
+    mov ax, 0x0005
+    jmp .fn57_err
+.fn57_badhdl:
+    mov word [last_err_ax], 0x0006
+    mov ax, 0x0006
+    jmp .fn57_err
+.fn57_badfn:
+    mov word [last_err_ax], 0x0001
+    mov ax, 0x0001
+.fn57_err:
+    pop es
+    pop ds
+    pop si
+    pop bx
+    call iret_set_cf
     iret
 
 .fn_58:
