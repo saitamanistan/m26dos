@@ -2224,9 +2224,11 @@ int21_handler:
     iret
 
 .fn_44:
-    ; IOCTL (AL=00h/06h/07h/08h/09h, SPEC-0040)
+    ; IOCTL (AL=00h/01h/06h/07h/08h/09h/0Ah/0Bh/0Dh, SPEC-0040)
     cmp al, 0x00
     je .fn44_get_info
+    cmp al, 0x01
+    je .fn44_set_info
     cmp al, 0x06
     je .fn44_in_stat
     cmp al, 0x07
@@ -2235,13 +2237,95 @@ int21_handler:
     je .fn44_removable
     cmp al, 0x09
     je .fn44_remote
+    cmp al, 0x0A
+    je .fn44_hdl_remote
+    cmp al, 0x0B
+    je .fn44_share_retry
+    cmp al, 0x0D
+    je .fn44_generic_blk
     call iret_clr_cf
     iret
 .fn44_get_info:
     cmp bx, 4
     ja .fn44_disk
-    mov dx, 0x0083              ; character device (CON stdin/stdout)
+    mov dl, [cs:con_dev_info]   ; default 0x83 (CON), updated by 4401h
+    xor dh, dh
     call iret_clr_cf
+    iret
+.fn44_set_info:
+    cmp bx, 4
+    ja .fn44_badfn
+    mov [cs:con_dev_info], dl
+    call iret_clr_cf
+    iret
+.fn44_hdl_remote:
+    cmp bx, FTAB_MAX_HDL
+    ja .fn44_badhdl
+    xor dx, dx                  ; local handle
+    call iret_clr_cf
+    iret
+.fn44_share_retry:
+    call iret_clr_cf
+    iret
+.fn44_generic_blk:
+    cmp cl, 0x60                ; Get Device Parameters
+    jne .fn44_badfn
+    mov al, [cs:cur_drive]
+    test bl, bl
+    jz .fn44_gb_chk
+    cmp bl, 3
+    jae .fn44_baddrv
+    mov al, bl
+    dec al
+.fn44_gb_chk:
+    push bx
+    push di
+    mov di, dx                  ; DS:DI = parameter block
+    test al, al
+    jnz .fn44_gb_fdd
+    cmp byte [cs:disk_is_hdd], 1
+    jne .fn44_gb_fdd
+    ; HDD A: BPB at +07h
+    mov word [di + 0x07], 512
+    mov al, [cs:disk_spc]
+    mov [di + 0x09], al
+    mov ax, [cs:disk_fat_lba]
+    mov [di + 0x0A], ax
+    mov byte [di + 0x0C], 2
+    mov ax, [cs:disk_root_secs]
+    push cx
+    mov cl, 4
+    shl ax, cl
+    pop cx
+    mov [di + 0x0D], ax
+    mov byte [di + 0x11], 0xF8
+    mov ax, [cs:disk_fat2_lba]
+    sub ax, [cs:disk_fat_lba]
+    mov [di + 0x12], ax
+    jmp .fn44_gb_done
+.fn44_gb_fdd:
+    ; 2HD FDD BPB at +07h
+    mov word [di + 0x07], 1024
+    mov byte [di + 0x09], 1
+    mov word [di + 0x0A], 1
+    mov byte [di + 0x0C], 2
+    mov word [di + 0x0D], 192
+    mov byte [di + 0x11], 0xFE
+    mov word [di + 0x12], 2
+.fn44_gb_done:
+    pop di
+    pop bx
+    call iret_clr_cf
+    iret
+.fn44_badfn:
+    mov word [cs:last_err_ax], 0x0001
+    mov ax, 0x0001
+    call iret_set_cf
+    iret
+.fn44_badhdl:
+    mov word [cs:last_err_ax], 0x0006
+    mov ax, 0x0006
+    call iret_set_cf
     iret
 .fn44_disk:
     xor dx, dx                  ; disk file
@@ -9683,6 +9767,7 @@ tn_src_buf: times 128 db 0
 tn_seg_buf: times 64 db 0
 cur_drive:   db 0
 net_machine_name: db "M26DOS         ", 0
+con_dev_info: db 0x83
 indos_flag:  db 0
 lock_tab:    times (16 * 7) db 0 ; handle(2), off_lo(2), len_lo(2), used(1)
 cur_cp:     dw 932

@@ -86,6 +86,56 @@ start:
     cmp ax, 0x000F
     jne fail_6
 
+    ; 7) 4401h Set raw bit (0x20) on CON BX=1 -> 4400h must return 0x00A3
+    mov ax, 0x4401
+    mov bx, 1
+    mov dx, 0x00A3
+    int 0x21
+    jc fail_7
+    mov ax, 0x4400
+    mov bx, 1
+    int 0x21
+    jc fail_7
+    cmp dx, 0x00A3
+    jne fail_7
+    ; Restore default 0x0083
+    mov ax, 0x4401
+    mov bx, 1
+    mov dx, 0x0083
+    int 0x21
+
+    ; 8) 440Ah BX=1 -> DX=0 (local), BX=99 -> CF=1 AX=0006h
+    mov ax, 0x440A
+    mov bx, 1
+    mov dx, 0xFFFF
+    int 0x21
+    jc fail_8
+    test dx, dx
+    jnz fail_8
+    mov ax, 0x440A
+    mov bx, 99
+    int 0x21
+    jnc fail_8
+    cmp ax, 0x0006
+    jne fail_8
+
+    ; 9) 440Bh -> CF=0
+    mov ax, 0x440B
+    mov cx, 1
+    mov dx, 3
+    int 0x21
+    jc fail_9
+
+    ; 10) 440Dh CH=08h CL=60h BL=1 (2HD FDD) -> BPB bps=1024 at +0x07
+    mov ax, 0x440D
+    mov bl, 1
+    mov cx, 0x0860
+    mov dx, dp_buf
+    int 0x21
+    jc fail_10
+    cmp word [dp_buf + 0x07], 1024
+    jne fail_10
+
     mov dx, msg_ok
     jmp done
 
@@ -100,6 +150,14 @@ fail_4: mov dx, msg_f4
 fail_5: mov dx, msg_f5
     jmp done
 fail_6: mov dx, msg_f6
+    jmp done
+fail_7: mov dx, msg_f7
+    jmp done
+fail_8: mov dx, msg_f8
+    jmp done
+fail_9: mov dx, msg_f9
+    jmp done
+fail_10: mov dx, msg_f10
 
 done:
     mov ah, 0x09
@@ -107,6 +165,7 @@ done:
     mov ax, 0x4C00
     int 0x21
 
+dp_buf: times 40 db 0
 msg_ok: db "IOCTL:PASS", 0x0D, 0x0A, "$"
 msg_f1: db "IOCTL:FAIL1", 0x0D, 0x0A, "$"
 msg_f2: db "IOCTL:FAIL2", 0x0D, 0x0A, "$"
@@ -114,6 +173,10 @@ msg_f3: db "IOCTL:FAIL3", 0x0D, 0x0A, "$"
 msg_f4: db "IOCTL:FAIL4", 0x0D, 0x0A, "$"
 msg_f5: db "IOCTL:FAIL5", 0x0D, 0x0A, "$"
 msg_f6: db "IOCTL:FAIL6", 0x0D, 0x0A, "$"
+msg_f7: db "IOCTL:FAIL7", 0x0D, 0x0A, "$"
+msg_f8: db "IOCTL:FAIL8", 0x0D, 0x0A, "$"
+msg_f9: db "IOCTL:FAIL9", 0x0D, 0x0A, "$"
+msg_f10: db "IOCTL:FAIL10", 0x0D, 0x0A, "$"
 """
 
 
