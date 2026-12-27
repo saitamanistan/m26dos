@@ -3339,9 +3339,11 @@ int21_handler:
     iret
 
 .fn_48:
-    ; Allocate memory block (minimal Phase 3.10 bump allocator): BX=paragraphs
+    ; Allocate memory block (with tail-rewind tracking): BX=paragraphs
     ; Returns AX=seg or CF=1, AX=0008h, BX=largest free
     push cx
+    push dx
+    push si
     mov ax, [cs:mcb_next_seg]
     mov cx, ax
     add cx, bx
@@ -3349,6 +3351,22 @@ int21_handler:
     cmp cx, [cs:mcb_limit_seg]
     ja .fn_48_oom
     mov [cs:mcb_next_seg], cx
+    ; Record (AX=seg, BX=paras, state=1) in mcb_alloc_tab (16 * 5 bytes)
+    mov si, mcb_alloc_tab
+    mov cx, 16
+.fn_48_rec:
+    cmp byte [cs:si + 4], 1
+    jne .fn_48_rec_put
+    add si, 5
+    loop .fn_48_rec
+    jmp .fn_48_ok
+.fn_48_rec_put:
+    mov [cs:si], ax
+    mov [cs:si + 2], bx
+    mov byte [cs:si + 4], 1
+.fn_48_ok:
+    pop si
+    pop dx
     pop cx
     call iret_clr_cf
     iret
@@ -3356,12 +3374,56 @@ int21_handler:
     mov bx, [cs:mcb_limit_seg]
     sub bx, [cs:mcb_next_seg]
     mov ax, 0x0008              ; insufficient memory
+    pop si
+    pop dx
     pop cx
     call iret_set_cf
     iret
 
 .fn_49:
-    ; Free memory block (minimal: accept and return CF=0)
+    ; Free memory block (mark freed + cascade tail rewind of mcb_next_seg)
+    push bx
+    push cx
+    push dx
+    push si
+    mov ax, es
+    mov si, mcb_alloc_tab
+    mov cx, 16
+.fn_49_find:
+    cmp byte [cs:si + 4], 1
+    jne .fn_49_fnext
+    cmp [cs:si], ax
+    jne .fn_49_fnext
+    mov byte [cs:si + 4], 2     ; mark freed
+    jmp .fn_49_rewind
+.fn_49_fnext:
+    add si, 5
+    loop .fn_49_find
+    jmp .fn_49_done
+.fn_49_rewind:
+    mov dx, [cs:mcb_next_seg]
+    mov si, mcb_alloc_tab
+    mov cx, 16
+.fn_49_rscan:
+    cmp byte [cs:si + 4], 2
+    jne .fn_49_rnext
+    mov ax, [cs:si]
+    mov bx, [cs:si + 2]
+    add ax, bx
+    cmp ax, dx
+    jne .fn_49_rnext
+    mov ax, [cs:si]
+    mov [cs:mcb_next_seg], ax
+    mov byte [cs:si + 4], 0     ; slot empty
+    jmp .fn_49_rewind           ; cascade
+.fn_49_rnext:
+    add si, 5
+    loop .fn_49_rscan
+.fn_49_done:
+    pop si
+    pop dx
+    pop cx
+    pop bx
     xor ax, ax
     call iret_clr_cf
     iret
@@ -8815,6 +8877,7 @@ ff_tmp_size: dd 0
 ff_name_buf: times 16 db 0
 mcb_next_seg:  dw PSP_SEG + 0x1000 ; right above PSP_SEG + 64 KiB
 mcb_limit_seg: dw 0x9800        ; right below FAT_SEG (9800h)
+mcb_alloc_tab: times (16 * 5) db 0 ; 16 slots: seg(2), paras(2), state(1: 0=empty,1=used,2=freed)
 cfg_xms:     db 1
 cfg_ems:     db 1
 cfg_files:   db 20
