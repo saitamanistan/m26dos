@@ -50,6 +50,11 @@ kernel_body:
 
     ; Save kernel stack segment so INT 20h / 4Ch can restore it
     mov [kern_ss], bx
+    ; In TOP mode (hma_mode == 0), cap MCB allocations below 9000:0000
+    test dh, dh
+    jnz .mcb_lim_ok
+    mov word [mcb_limit_seg], 0x9000
+.mcb_lim_ok:
 
     ; Install IVT handlers pointing directly at relocated CS
     xor ax, ax
@@ -118,6 +123,10 @@ kernel_body:
     mov ah, 0x09
     int 0x21
     mov ax, [kern_ss]
+    cmp byte [hma_mode], 0
+    jne .free_have_top
+    mov ax, [mcb_limit_seg]
+.free_have_top:
     sub ax, PSP_SEG
     mov cl, 6
     shr ax, cl
@@ -10213,7 +10222,7 @@ exec_seg:    dw 0
 
 msg_banner:  db "m26dos 0.1.0 - clean-room PC-98 DOS", 0x0D, 0x0A, '$'
 msg_hma:     db "Kernel: HMA (FFFF:0010)", '$'
-msg_top:     db "Kernel: TOP (9B00:0010)", '$'
+msg_top:     db "Kernel: TOP (9000:0010)", '$'
 msg_free_pre: db " | Free conv: ", '$'
 msg_free_suf: db " KB", 0x0D, 0x0A, '$'
 msg_prompt:  db "A:\>", '$'
@@ -11588,9 +11597,9 @@ relocator:
     jmp .do_copy
 
 .use_top:
-    mov bp, 0x9B00              ; dest_seg = TOP of conventional RAM (20KB headroom: 9B000..9FFFF)
+    mov bp, 0x9000              ; dest_seg = TOP of conventional RAM (32KB headroom: 90000..97FFF, below FAT_SEG)
     mov bh, 0                   ; hma_mode = 0
-    mov dx, 0x9A00              ; kernel stack 9A00:0FFE (grows down toward 9A400, above TMP_SEG)
+    mov dx, 0x9F00              ; kernel stack right below TVRAM (9F000..9FFFF)
 
 .do_copy:
     push bx                     ; save boot_dev + hma_mode
