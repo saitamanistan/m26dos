@@ -4766,10 +4766,15 @@ int21_handler:
     call find_dir_sfn_entry
     jc .fn_4b_notfound
 
-    ; AX = first cluster; pick child PSP at mcb_next_seg
+    ; AX = first cluster; leave 1 paragraph at mcb_next_seg for child MCB header
     mov bx, [mcb_next_seg]
+    inc bx
+    jc .fn_4b_oom
+    cmp bx, [mcb_limit_seg]
+    jae .fn_4b_oom
     mov [exec_child_psp], bx
     add bx, 0x10
+    jc .fn_4b_oom
     cmp bx, [mcb_limit_seg]
     jae .fn_4b_oom
     mov [exec_seg], bx

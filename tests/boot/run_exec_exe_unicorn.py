@@ -99,6 +99,15 @@ main:
     mov bx, 0x0100
     int 0x21
     pop es
+    ; Write canary in last paragraph of parent block (CS+0x00FF:0000)
+    ; Child MCB MUST NOT overwrite it (Issue #71 / UNZIP crash)
+    push es
+    mov ax, cs
+    add ax, 0x00FF
+    mov es, ax
+    mov word [es:0x0000], 0xBEEF
+    mov word [es:0x000E], 0xCAFE
+    pop es
     mov [pb_cmd_seg], cs
     mov word [pb_cmd_off], cmdline
     mov ax, 0x4B00
@@ -112,12 +121,26 @@ main:
     mov byte [res_cf], 1
     jmp .done
 .ok:
+    ; Verify parent tail canary was preserved across child exec
+    push es
+    mov ax, cs
+    add ax, 0x00FF
+    mov es, ax
+    cmp word [es:0x0000], 0xBEEF
+    jne .canary_bad
+    cmp word [es:0x000E], 0xCAFE
+    jne .canary_bad
+    pop es
     mov ah, 0x4D
     int 0x21
     mov [res_rc], ax
     mov dx, msg_back
     mov ah, 0x09
     int 0x21
+    jmp .done
+.canary_bad:
+    pop es
+    mov byte [res_cf], 2
 .done:
     mov word [res_magic], 0xC0D8
     mov ax, 0x4C00
