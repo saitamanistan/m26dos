@@ -11019,6 +11019,17 @@ process_config_sys:
     cmp al, ';'
     je .next_line
 
+    ; Skip REM comments
+    mov di, str_rem
+    call prefix_eq
+    jnc .next_line
+    ; Check "FILES=<n>" and "BUFFERS=<n>" (with optional spaces around '=')
+    mov di, str_files
+    call prefix_eq
+    jnc .set_files
+    mov di, str_buffers
+    call prefix_eq
+    jnc .set_buffers
     ; Check "XMS=OFF" / "XMS=ON"
     mov di, str_xms_off
     call prefix_eq
@@ -11052,7 +11063,84 @@ process_config_sys:
 .set_shell_com:
     mov byte [cfg_shell_com], 1
     jmp .next_line
+.set_files:
+    add si, 5                   ; skip "FILES"
+    call parse_cfg_eq_u8
+    jc .next_line
+    cmp al, 8
+    jae .files_min_ok
+    mov al, 8
+.files_min_ok:
+    mov [cfg_files], al
+    jmp .next_line
+.set_buffers:
+    add si, 7                   ; skip "BUFFERS"
+    call parse_cfg_eq_u8
+    jc .next_line
+    cmp al, 1
+    jae .bufs_min_ok
+    mov al, 1
+.bufs_min_ok:
+    mov [cfg_buffers], al
+    jmp .next_line
 .done:
+    ret
+
+; parse_cfg_eq_u8: DS:SI points after keyword (e.g. "FILES" / "BUFFERS")
+; Parses optional spaces, '=', optional spaces, decimal integer -> AL (clamped 0..255), CF=0
+; Returns CF=1 if '=' or digit missing.
+parse_cfg_eq_u8:
+    push bx
+    push cx
+    push dx
+.sk1:
+    lodsb
+    cmp al, ' '
+    je .sk1
+    cmp al, '='
+    jne .bad
+.sk2:
+    lodsb
+    cmp al, ' '
+    je .sk2
+    dec si
+    xor bx, bx                  ; accumulator
+    xor cx, cx                  ; digit count
+.dig:
+    lodsb
+    cmp al, '0'
+    jb .end_dig
+    cmp al, '9'
+    ja .end_dig
+    sub al, '0'
+    xor ah, ah
+    push ax
+    mov ax, bx
+    mov dx, 10
+    mul dx
+    pop dx
+    add ax, dx
+    cmp ax, 255
+    jbe .acc_ok
+    mov ax, 255
+.acc_ok:
+    mov bx, ax
+    inc cx
+    jmp .dig
+.end_dig:
+    test cx, cx
+    jz .bad
+    mov al, bl
+    clc
+    pop dx
+    pop cx
+    pop bx
+    ret
+.bad:
+    stc
+    pop dx
+    pop cx
+    pop bx
     ret
 
 process_autoexec_bat:
@@ -11763,6 +11851,8 @@ str_shell_cmd: db "SHELL=COMMAND.COM", 0
 fname_command_com: db "COMMAND", 0
 cfg_shell_com: db 0
 str_rem:     db "REM", 0
+str_files:   db "FILES", 0
+str_buffers: db "BUFFERS", 0
 str_echo_off: db "ECHO OFF", 0
 bat_line_buf: times CMD_MAX db 0
 hma_mode:    db 0
