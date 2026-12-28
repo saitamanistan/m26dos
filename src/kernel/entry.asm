@@ -4303,7 +4303,7 @@ int21_handler:
     iret
 
 .fn_4f:
-    ; FindNext
+    ; FindNext: restore per-DTA search state from dta_seg:dta_off (+00h..+10h)
     push bx
     push cx
     push dx
@@ -4311,6 +4311,27 @@ int21_handler:
     push di
     push ds
     push es
+    push cs
+    pop ds
+    push ds
+    pop es
+    mov ax, [dta_seg]
+    mov ds, ax
+    mov si, [cs:dta_off]
+    mov al, [si + 0x00]
+    mov [cs:ff_drive], al
+    mov al, [si + 0x0C]
+    xor ah, ah
+    mov [cs:ff_attr], ax
+    mov ax, [si + 0x0D]
+    mov [cs:ff_idx], ax
+    mov ax, [si + 0x0F]
+    mov [cs:ff_dir_cl], ax
+    inc si                      ; DS:SI -> DTA+01h (11-byte ff_pat)
+    mov di, ff_pat
+    mov cx, 11
+    cld
+    rep movsb
     push cs
     pop ds
     mov al, [cur_drive]
@@ -4852,6 +4873,10 @@ int21_handler:
     mov [exec_parent_redir1], ax
     mov ax, [redir_hdl_2]
     mov [exec_parent_redir2], ax
+    mov ax, [dta_seg]
+    mov [exec_parent_dta_seg], ax
+    mov ax, [dta_off]
+    mov [exec_parent_dta_off], ax
     push cs
     pop es
     mov si, mcb_alloc_tab
@@ -4905,6 +4930,8 @@ int21_handler:
 
 .fn_4b_go:
     mov [cur_psp], bx
+    mov [dta_seg], bx
+    mov word [dta_off], 0x0080
     mov byte [exec_depth], 1
     ; Check MZ/ZM header at child_psp+0x10:0000
     push es
@@ -4957,6 +4984,10 @@ int21_handler:
     mov [redir_hdl_1], ax
     mov ax, [exec_parent_redir2]
     mov [redir_hdl_2], ax
+    mov ax, [exec_parent_dta_seg]
+    mov [dta_seg], ax
+    mov ax, [exec_parent_dta_off]
+    mov [dta_off], ax
     push cs
     pop es
     mov si, exec_parent_mcb_tab
@@ -6363,6 +6394,10 @@ int21_exit_common:
     mov [cs:redir_hdl_1], ax
     mov ax, [cs:exec_parent_redir2]
     mov [cs:redir_hdl_2], ax
+    mov ax, [cs:exec_parent_dta_seg]
+    mov [cs:dta_seg], ax
+    mov ax, [cs:exec_parent_dta_off]
+    mov [cs:dta_off], ax
     push cs
     pop ds
     push cs
@@ -11885,10 +11920,25 @@ find_next_match:
 .fn_nul:
     mov byte [di], 0
 
-    ; Write FindData to dta_seg:dta_off
+    ; Write per-DTA FindFirst/FindNext state (+00h..+10h) and FindData (+15h..+2Ah) to dta_seg:dta_off
     mov ax, [dta_seg]
     mov es, ax
     mov di, [dta_off]
+    mov al, [ff_drive]
+    mov [es:di + 0x00], al
+    push di
+    inc di                      ; ES:DI -> DTA+01h
+    mov si, ff_pat
+    mov cx, 11
+    cld
+    rep movsb
+    pop di
+    mov al, [ff_attr]
+    mov [es:di + 0x0C], al
+    mov ax, [ff_idx]
+    mov [es:di + 0x0D], ax
+    mov ax, [ff_dir_cl]
+    mov [es:di + 0x0F], ax
     mov al, [ff_tmp_attr]
     mov [es:di + 0x15], al
     mov ax, [ff_tmp_time]
@@ -12306,6 +12356,8 @@ exec_parent_ss:  dw 0
 exec_parent_sp:  dw 0
 exec_parent_redir1: dw 0xFFFF
 exec_parent_redir2: dw 0xFFFF
+exec_parent_dta_seg: dw PSP_SEG
+exec_parent_dta_off: dw 0x0080
 exec_parent_mcb_tab: times (16 * 5) db 0
 exec_cmd_off:    dw 0
 exec_cmd_seg:    dw 0
