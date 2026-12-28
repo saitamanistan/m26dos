@@ -4800,11 +4800,15 @@ int21_handler:
     cmp bx, [mcb_limit_seg]
     jae .fn_4b_oom
     mov [exec_seg], bx
+    mov word [mz_load_end], 0xFFFF
 .fn_4b_load:
     cmp ax, 2
     jb .fn_4b_loaded
     call is_eoc_cluster
     jc .fn_4b_loaded
+    mov bx, [exec_seg]
+    cmp bx, [mz_load_end]
+    jae .fn_4b_loaded
     push ax
     call get_cluster_paras
     add ax, [exec_seg]
@@ -4817,6 +4821,20 @@ int21_handler:
     call fd_read_sectors
     pop ax
     jc .fn_4b_notfound
+    mov bx, [exec_child_psp]
+    add bx, 0x10
+    cmp [exec_seg], bx
+    jne .fn_4b_not_first
+    push es
+    push ax
+    mov es, bx
+    call calc_mz_load_end
+    jc .fn_4b_no_lim
+    mov [mz_load_end], ax
+.fn_4b_no_lim:
+    pop ax
+    pop es
+.fn_4b_not_first:
     call advance_exec_seg
     call next_fat12_cluster
     jmp .fn_4b_load
@@ -9643,13 +9661,18 @@ try_exec_exe:
     jc .not_found
     call save_exec_argv0
 
-    ; Load entire .EXE cluster chain into PSP_SEG+0x10 (0070:0000)
+    ; Load MZ .EXE cluster chain into PSP_SEG+0x10, stopping at e_cp/e_cblp boundary
+    ; so overlayed EXEs larger than conventional RAM (e.g. TC.EXE) load cleanly.
     mov word [exec_seg], PSP_SEG + 0x10
+    mov word [mz_load_end], 0xFFFF
 .load_loop:
     cmp ax, 2
     jb .loaded
     call is_eoc_cluster
     jc .loaded
+    mov bx, [exec_seg]
+    cmp bx, [mz_load_end]
+    jae .loaded
     push ax
     call get_cluster_paras
     add ax, [exec_seg]
@@ -9662,6 +9685,19 @@ try_exec_exe:
     call fd_read_sectors
     pop ax
     jc .not_found
+    cmp word [exec_seg], PSP_SEG + 0x10
+    jne .not_first_cl
+    push es
+    push ax
+    mov ax, PSP_SEG + 0x10
+    mov es, ax
+    call calc_mz_load_end
+    jc .no_mz_lim
+    mov [mz_load_end], ax
+.no_mz_lim:
+    pop ax
+    pop es
+.not_first_cl:
     call advance_exec_seg
     call next_fat12_cluster
     jmp .load_loop
@@ -10521,6 +10557,55 @@ get_cluster_paras:
     mov ax, 0x40
     pop cx
     ret
+
+; calc_mz_load_end: ES = load_base -> CF=0, AX = load_base + resident MZ paras (from e_cp/e_cblp)
+; Returns CF=1 if not MZ/ZM, e_cp==0, e_cp>=0800h, or 16-bit overflow.
+calc_mz_load_end:
+    push bx
+    push cx
+    mov ax, [es:0x00]
+    cmp ax, 0x5A4D
+    je .sig_ok
+    cmp ax, 0x4D5A
+    jne .no
+.sig_ok:
+    mov cx, [es:0x04]           ; e_cp (512B pages)
+    test cx, cx
+    jz .no
+    cmp cx, 0x0800              ; >= 1 MiB
+    jae .no
+    dec cx
+    mov ax, cx
+    mov cl, 5
+    shl ax, cl                  ; (e_cp - 1) * 32 paragraphs
+    mov bx, [es:0x02]           ; e_cblp
+    test bx, bx
+    jnz .have_cblp
+    mov bx, 512
+.have_cblp:
+    cmp bx, 512
+    jbe .cblp_ok
+    mov bx, 512
+.cblp_ok:
+    add bx, 15
+    mov cl, 4
+    shr bx, cl                  ; ceil(cblp / 16)
+    add ax, bx                  ; resident paragraphs
+    jc .no
+    mov bx, es
+    add ax, bx                  ; load_base + resident paragraphs
+    jc .no
+    clc
+    pop cx
+    pop bx
+    ret
+.no:
+    stc
+    pop cx
+    pop bx
+    ret
+
+mz_load_end: dw 0xFFFF
 
 ; calc_mz_mcb_next: ES = MZ load_base, CS:exec_seg/exe_ss/exe_sp/mcb_limit_seg set
 ; Returns AX = clamp(max(exec_seg, exec_seg + e_minalloc, exe_ss + ceil(exe_sp/16)), mcb_limit_seg)
