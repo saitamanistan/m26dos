@@ -4685,7 +4685,7 @@ int21_handler:
     call iret_set_cf
     iret
 
-; AX=4B01h: Load .COM without executing (SPEC-0050)
+; AX=4B01h: Load .COM or MZ .EXE without executing (SPEC-0050)
 .fn_4b_load_only:
     push bx
     push cx
@@ -4721,21 +4721,136 @@ int21_handler:
     jc .fn4b1_nf
     call find_dir_sfn_entry
     jc .fn4b1_nf
-    ; AX = first_cluster; target PSP = mcb_next_seg, image at mcb_next_seg + 0x10 (seg:0100)
+    ; AX = first_cluster; target PSP = mcb_next_seg, image at mcb_next_seg + 0x10
     mov dx, [mcb_next_seg]
     push dx                     ; save child PSP seg
+    push ax                     ; save first_cluster
+    ; Build minimal 256-byte child PSP at child_psp:0000
     mov es, dx
+    xor di, di
+    mov cx, 128
+    xor ax, ax
+    rep stosw
     mov word [es:0x0000], 0x20CD
-    add dx, 0x0010              ; load at PSP:0100
+    mov ax, [mcb_limit_seg]
+    mov [es:0x0002], ax
+    mov ax, [cur_psp]
+    mov [es:0x0016], ax
+    ; Copy INT 22h/23h/24h (0000:0088..0093) into child PSP[0Ah..15h]
+    push ds
+    xor ax, ax
+    mov ds, ax
+    mov si, 0x0088
+    mov di, 0x000A
+    mov cx, 6
+    cld
+    rep movsw
+    pop ds
+    pop ax                      ; restore first_cluster
+    add dx, 0x0010              ; load at child_psp + 0x10
     call load_chain_to_seg
     call restore_path_drive
-    pop ax                      ; AX = child PSP seg
+    pop bx                      ; BX = child PSP seg
+    mov [cur_psp], bx           ; active PSP is now the loaded child
+    ; Check MZ/ZM header at child_psp + 0x10:0000
+    mov ax, bx
+    add ax, 0x0010
+    mov es, ax
+    mov ax, [es:0x00]
+    cmp ax, 0x5A4D
+    je .fn4b1_mz
+    cmp ax, 0x4D5A
+    je .fn4b1_mz
+    ; Non-MZ (.COM / raw): SS:SP = child_psp:FFFE, CS:IP = child_psp:0100
+    mov ax, bx
     pop bx                      ; caller BX
     pop es                      ; caller ES
     mov word [es:bx + 0x0E], 0xFFFE
     mov [es:bx + 0x10], ax      ; SS
     mov word [es:bx + 0x12], 0x0100
     mov [es:bx + 0x14], ax      ; CS
+    jmp .fn4b1_done
+.fn4b1_mz:
+    ; Relocate MZ .EXE loaded at ES = child_psp + 0x10 and strip the MZ header
+    ; so the load module sits at image_seg = child_psp + 0x10 (MS-DOS contract).
+    mov cx, [es:0x06]           ; e_crlc
+    mov ax, [es:0x08]           ; e_cparhdr
+    mov bx, es                  ; BX = final image_seg (child_psp + 0x10)
+    mov dx, bx
+    add dx, ax                  ; DX = raw_image_seg (child_psp + 0x10 + e_cparhdr)
+    push ax                     ; save e_cparhdr for header-strip shift
+    mov ax, [es:0x04]           ; e_cp (512-byte pages in file)
+    push ax                     ; save e_cp for header-strip shift
+    mov ax, [es:0x0E]
+    add ax, bx
+    mov [exe_ss], ax
+    mov ax, [es:0x10]
+    mov [exe_sp], ax
+    mov ax, [es:0x14]
+    mov [exe_ip], ax
+    mov ax, [es:0x16]
+    add ax, bx
+    mov [exe_cs], ax
+    mov si, [es:0x18]           ; e_lfarlc
+    push ds
+    test cx, cx
+    jz .fn4b1_rel_done
+.fn4b1_rel:
+    mov di, [es:si]
+    mov ax, [es:si + 2]
+    add si, 4
+    add ax, dx                  ; patch inside raw_image_seg while header is present
+    mov ds, ax
+    add [di], bx                ; relocate relative to final image_seg
+    loop .fn4b1_rel
+.fn4b1_rel_done:
+    pop ds
+    pop ax                      ; AX = e_cp
+    pop cx                      ; CX = e_cparhdr
+    test cx, cx
+    jz .fn4b1_shift_done
+    test ax, ax
+    jz .fn4b1_shift_done
+    ; Total paragraphs to move = e_cp * 32 - e_cparhdr (safe for >64 KB EXEs)
+    shl ax, 1
+    shl ax, 1
+    shl ax, 1
+    shl ax, 1
+    shl ax, 1                   ; AX = e_cp * 32 paragraphs
+    sub ax, cx
+    jbe .fn4b1_shift_done
+    push ds
+    mov dx, bx                  ; DX = dst seg (image_seg)
+    add cx, bx                  ; CX = src seg (raw_image_seg)
+    mov bx, ax                  ; BX = remaining paragraphs
+    cld
+.fn4b1_shift_para:
+    mov ds, cx
+    mov es, dx
+    xor si, si
+    xor di, di
+    push cx
+    mov cx, 8                   ; 8 words = 16 bytes (1 paragraph)
+    rep movsw
+    pop cx
+    inc cx
+    inc dx
+    dec bx
+    jnz .fn4b1_shift_para
+    pop ds
+.fn4b1_shift_done:
+    ; Copy cmdline from caller param block if present (before popping ES:BX)
+    pop bx                      ; caller BX
+    pop es                      ; caller ES
+    mov ax, [exe_sp]
+    mov [es:bx + 0x0E], ax
+    mov ax, [exe_ss]
+    mov [es:bx + 0x10], ax
+    mov ax, [exe_ip]
+    mov [es:bx + 0x12], ax
+    mov ax, [exe_cs]
+    mov [es:bx + 0x14], ax
+.fn4b1_done:
     pop es
     pop ds
     pop di
@@ -6383,7 +6498,37 @@ int21_exit_common:
     mov byte [cs:sjis_lead], 0
     ; If launched via INT 21h AX=4B00h, return directly to parent process
     cmp byte [cs:exec_depth], 0
+    je .chk_4b01_term
+    jmp .from_4b00
+.chk_4b01_term:
+    ; If a child loaded via AX=4B01h (cur_psp != cur_base_psp) terminates,
+    ; jump to its PSP INT 22h terminate vector [cur_psp:0Ah..0Dh] when customized.
+    mov bx, [cs:cur_psp]
+    cmp bx, [cs:cur_base_psp]
     je .to_shell
+    mov es, bx
+    mov ax, [es:0x000C]         ; terminate seg
+    test ax, ax
+    jz .to_shell
+    mov cx, cs
+    cmp ax, cx                  ; default kernel int20_handler?
+    je .to_shell
+    mov dx, [es:0x000A]         ; terminate off
+    mov cx, [es:0x0016]         ; parent PSP
+    test cx, cx
+    jz .to_shell
+    cmp cx, bx
+    je .to_shell
+    cli
+    mov [cs:cur_psp], cx
+    mov [cs:mcb_next_seg], bx
+    mov [cs:exec_term_off], dx
+    mov [cs:exec_term_seg], ax
+    mov ds, cx
+    mov es, cx
+    sti
+    jmp far [cs:exec_term_off]
+.from_4b00:
     cli
     mov byte [cs:exec_depth], 0
     mov ax, [cs:exec_parent_psp]
@@ -12358,6 +12503,8 @@ exec_parent_redir1: dw 0xFFFF
 exec_parent_redir2: dw 0xFFFF
 exec_parent_dta_seg: dw PSP_SEG
 exec_parent_dta_off: dw 0x0080
+exec_term_off:   dw 0
+exec_term_seg:   dw 0
 exec_parent_mcb_tab: times (16 * 5) db 0
 exec_cmd_off:    dw 0
 exec_cmd_seg:    dw 0
