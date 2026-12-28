@@ -15,6 +15,7 @@ ATTR_WHITE  equ 0x00E1
 FAT_SEG     equ 0x9800
 ROOT_SEG    equ 0x9880
 TMP_SEG     equ 0x9A00
+ENV_SEG     equ 0x0060          ; 256-byte DOS environment segment (0060:0000..00FF)
 PSP_SEG     equ 0x0080
 CMD_MAX     equ 76
 HIST_COUNT  equ 8
@@ -9313,6 +9314,7 @@ try_exec_com:
     jc .not_found
     call find_dir_sfn_entry
     jc .not_found
+    call save_exec_argv0
 
     ; Load cluster chain into cur_base_psp+0x10 with upper-bound check
     push ax
@@ -9386,6 +9388,7 @@ try_exec_com:
     mov [es:0x02], ax           ; top of free conventional memory
     mov [es:0x16], bx           ; parent PSP (self, never 0000h)
     mov [cur_psp], bx
+    call build_psp_env
     call copy_psp_cmdline
     pop es
 
@@ -9442,6 +9445,148 @@ reset_proc_state:
     pop ax
     ret
 
+; save_exec_argv0: builds CS:exec_argv0_buf = "<DRV>:\<dir>\<NAME>.<EXT>\0"
+; Uses current [cur_drive], [has_dir_part], [tmp_dir_path], [cwd_paths], and [sfn_buf].
+save_exec_argv0:
+    push ax
+    push bx
+    push cx
+    push si
+    push di
+    push es
+    push cs
+    pop es
+    mov di, exec_argv0_buf
+    mov al, [cur_drive]
+    add al, 'A'
+    stosb
+    mov al, ':'
+    stosb
+    mov al, '\'
+    stosb
+    cmp byte [has_dir_part], 0
+    jne .use_tmp_dir
+    call get_cwd_path_si
+    jmp .cp_dir
+.use_tmp_dir:
+    mov si, tmp_dir_path
+.cp_dir:
+    xor bl, bl                  ; track last non-zero char written
+.dir_lp:
+    lodsb
+    test al, al
+    jz .dir_done
+    stosb
+    mov bl, al
+    jmp .dir_lp
+.dir_done:
+    test bl, bl
+    jz .no_sep
+    cmp bl, '\'
+    je .no_sep
+    mov al, '\'
+    stosb
+.no_sep:
+    ; Copy 8-char name trimmed of trailing spaces
+    mov si, sfn_buf
+    mov cx, 8
+.nm_lp:
+    lodsb
+    cmp al, ' '
+    je .nm_skip
+    stosb
+.nm_skip:
+    loop .nm_lp
+    ; Check if extension (sfn_buf+8..10) has any non-space char
+    mov si, sfn_buf + 8
+    cmp byte [si], ' '
+    jne .has_ext
+    cmp byte [si + 1], ' '
+    jne .has_ext
+    cmp byte [si + 2], ' '
+    je .end_str
+.has_ext:
+    mov al, '.'
+    stosb
+    mov cx, 3
+.ex_lp:
+    lodsb
+    cmp al, ' '
+    je .ex_skip
+    stosb
+.ex_skip:
+    loop .ex_lp
+.end_str:
+    xor al, al
+    stosb
+    pop es
+    pop di
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; build_psp_env: ES = target PSP seg; writes ENV_SEG:0000 and sets [es:0x002C] = ENV_SEG
+; Format: [PATH=<path_env>\0]\0 + 01 00 + <exec_argv0_buf>\0
+build_psp_env:
+    push ax
+    push cx
+    push si
+    push di
+    push es
+    mov word [es:0x002C], ENV_SEG
+    mov ax, ENV_SEG
+    mov es, ax
+    xor di, di
+    cmp byte [path_env], 0
+    je .no_path
+    ; Write "PATH="
+    mov byte [es:di], 'P'
+    mov byte [es:di + 1], 'A'
+    mov byte [es:di + 2], 'T'
+    mov byte [es:di + 3], 'H'
+    mov byte [es:di + 4], '='
+    add di, 5
+    mov si, path_env
+    mov cx, 127
+.cp_path:
+    lodsb
+    test al, al
+    jz .path_end
+    stosb
+    loop .cp_path
+.path_end:
+    xor al, al
+    stosb                       ; terminate PATH=...
+    stosb                       ; end of env block
+    jmp .argv0
+.no_path:
+    xor ax, ax
+    stosw                       ; empty env block: 00 00
+.argv0:
+    mov ax, 0x0001
+    stosw                       ; WORD count = 1 (DOS 3.0+ argv[0] marker)
+    mov si, exec_argv0_buf
+    mov cx, 79
+.cp_a0:
+    lodsb
+    stosb
+    test al, al
+    jz .done
+    loop .cp_a0
+    xor al, al
+    stosb
+.done:
+    pop es
+    pop di
+    pop si
+    pop cx
+    pop ax
+    ret
+
+exec_argv0_buf: times 80 db 0
+
 ; copy_psp_cmdline: ES=PSP_SEG; writes [arg_ptr] into PSP:[0x80..0xFF]
 ; Format: [len][optional ' ' + up to 125 bytes][0x0D]
 copy_psp_cmdline:
@@ -9496,6 +9641,7 @@ try_exec_exe:
     jc .not_found
     call find_dir_sfn_entry
     jc .not_found
+    call save_exec_argv0
 
     ; Load entire .EXE cluster chain into PSP_SEG+0x10 (0070:0000)
     mov word [exec_seg], PSP_SEG + 0x10
@@ -9602,6 +9748,7 @@ try_exec_exe:
     mov ax, [mcb_limit_seg]
     mov [es:0x02], ax
     mov word [es:0x16], PSP_SEG
+    call build_psp_env
     call copy_psp_cmdline
     pop es
 
