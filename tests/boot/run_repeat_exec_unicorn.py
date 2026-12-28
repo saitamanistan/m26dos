@@ -68,6 +68,11 @@ start:
     mov dx, msg_swallow
     int 0x21
 
+    ; Set child DTA to own buffer (parent DTA MUST survive child exit)
+    mov ah, 0x1A
+    mov dx, child_dta
+    int 0x21
+
     ; Allocate 8 paras and intentionally exit without freeing
     mov ah, 0x48
     mov bx, 0x0008
@@ -84,6 +89,7 @@ start:
 
 nul_name:    db "NUL", 0
 msg_swallow: db "SWALLOWED_BY_NUL", 13, 10, "$"
+child_dta:   times 48 db 0
 """
 
 PARENT_ASM = r"""bits 16
@@ -118,6 +124,11 @@ start:
     mov es, ax
     mov word [es:0x0000], 0xBEEF
     mov word [es:0x03FE], 0xCAFE
+
+    ; Set parent DTA to parent_dta
+    mov ah, 0x1A
+    mov dx, parent_dta
+    int 0x21
 
     ; Measure baseline free paras
     mov ah, 0x48
@@ -157,6 +168,16 @@ start:
     jne .fail_sent
     cmp word [es:0x03FE], 0xCAFE
     jne .fail_sent
+
+    ; Verify parent DTA restored (AH=2Fh -> ES:BX == CS:parent_dta)
+    mov ah, 0x2F
+    int 0x21
+    mov ax, es
+    mov cx, cs
+    cmp ax, cx
+    jne .fail_dta
+    cmp bx, parent_dta
+    jne .fail_dta
 
     ; Verify stdout redirection was restored (this MUST appear on console)
     mov ah, 0x09
@@ -218,6 +239,7 @@ start:
 .fail_exec:   mov dx, f_exec;   jmp .die
 .fail_rc:     mov dx, f_rc;     jmp .die
 .fail_sent:   mov dx, f_sent;   jmp .die
+.fail_dta:    mov dx, f_dta;    jmp .die
 .fail_free:   mov dx, f_free;   jmp .die
 .fail_tab:    mov dx, f_tab;    jmp .die
 .fail_leak:   mov dx, f_leak;   jmp .die
@@ -248,9 +270,11 @@ f_alloc:  db "REPEXEC:FAIL_ALLOC", 13, 10, "$"
 f_exec:   db "REPEXEC:FAIL_EXEC", 13, 10, "$"
 f_rc:     db "REPEXEC:FAIL_RC", 13, 10, "$"
 f_sent:   db "REPEXEC:FAIL_SENT", 13, 10, "$"
+f_dta:    db "REPEXEC:FAIL_DTA", 13, 10, "$"
 f_free:   db "REPEXEC:FAIL_FREE", 13, 10, "$"
 f_tab:    db "REPEXEC:FAIL_TAB", 13, 10, "$"
 f_leak:   db "REPEXEC:FAIL_LEAK", 13, 10, "$"
+parent_dta: times 48 db 0
 """
 
 

@@ -18,7 +18,8 @@
 - **正常実行（`.COM`）**:
   - 親の `mcb_next_seg`（未リサイズ時・上限超過時はエラー `0008h`）へ子 PSP（256 B）+ `.COM` イメージをロードする。
   - 子 `PSP:[0x16]` に親 PSP、子 `PSP:[0x80]` にパラメータブロックのコマンドラインをコピーする。
-  - 子の `INT 20h` / `INT 21h AH=4Ch` で親の `SS:SP`, `CS:IP`, `DS`, `ES`, `BP`, `SI`, `DI`, `cur_psp`, `mcb_next_seg`, `mcb_alloc_tab`, `redir_hdl_1`, `redir_hdl_2` を復元して `CF=0` で復帰し、`last_rc = AL` を設定する（`AH=4Dh` で取得可能）。
+  - 子の `INT 20h` / `INT 21h AH=4Ch` で親の `SS:SP`, `CS:IP`, `DS`, `ES`, `BP`, `SI`, `DI`, `cur_psp`, `mcb_next_seg`, `mcb_alloc_tab`, `redir_hdl_1`, `redir_hdl_2`, `dta_seg:dta_off` を復元して `CF=0` で復帰し、`last_rc = AL` を設定する（`AH=4Dh` で取得可能）。
+  - 子起動時の初期 DTA は `child_psp:0080h` に設定する。
   - トップレベル `try_exec_exe` 起動時も `try_exec_com` と同様に `cur_psp = PSP_SEG` を設定する。
 - **ネスト深さ**: 最小 1 段（`exec_depth <= 1`、Phase 5 で多段化）。
 

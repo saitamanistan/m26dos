@@ -4852,6 +4852,10 @@ int21_handler:
     mov [exec_parent_redir1], ax
     mov ax, [redir_hdl_2]
     mov [exec_parent_redir2], ax
+    mov ax, [dta_seg]
+    mov [exec_parent_dta_seg], ax
+    mov ax, [dta_off]
+    mov [exec_parent_dta_off], ax
     push cs
     pop es
     mov si, mcb_alloc_tab
@@ -4905,6 +4909,8 @@ int21_handler:
 
 .fn_4b_go:
     mov [cur_psp], bx
+    mov [dta_seg], bx
+    mov word [dta_off], 0x0080
     mov byte [exec_depth], 1
     ; Check MZ/ZM header at child_psp+0x10:0000
     push es
@@ -4957,6 +4963,10 @@ int21_handler:
     mov [redir_hdl_1], ax
     mov ax, [exec_parent_redir2]
     mov [redir_hdl_2], ax
+    mov ax, [exec_parent_dta_seg]
+    mov [dta_seg], ax
+    mov ax, [exec_parent_dta_off]
+    mov [dta_off], ax
     push cs
     pop es
     mov si, exec_parent_mcb_tab
@@ -6363,6 +6373,10 @@ int21_exit_common:
     mov [cs:redir_hdl_1], ax
     mov ax, [cs:exec_parent_redir2]
     mov [cs:redir_hdl_2], ax
+    mov ax, [cs:exec_parent_dta_seg]
+    mov [cs:dta_seg], ax
+    mov ax, [cs:exec_parent_dta_off]
+    mov [cs:dta_off], ax
     push cs
     pop ds
     push cs
@@ -12306,6 +12320,8 @@ exec_parent_ss:  dw 0
 exec_parent_sp:  dw 0
 exec_parent_redir1: dw 0xFFFF
 exec_parent_redir2: dw 0xFFFF
+exec_parent_dta_seg: dw PSP_SEG
+exec_parent_dta_off: dw 0x0080
 exec_parent_mcb_tab: times (16 * 5) db 0
 exec_cmd_off:    dw 0
 exec_cmd_seg:    dw 0
