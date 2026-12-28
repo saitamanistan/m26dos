@@ -65,6 +65,7 @@ BOOT_TESTS = [
     "tests/boot/run_sfn_space_unicorn.py",
     "tests/boot/run_find_nested_dta_unicorn.py",
     "tests/boot/run_4b01_mz_unicorn.py",
+    "tests/boot/run_int33_stub_unicorn.py",
     "tests/boot/run_ioctl_unicorn.py",
     "tests/boot/run_sysvars_unicorn.py",
     "tests/boot/run_datetime_set_unicorn.py",
