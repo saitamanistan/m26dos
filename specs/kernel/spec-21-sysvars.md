@@ -13,7 +13,7 @@ MS-DOS 3.30 基準の `INT 21h AH=52h`（List of Lists / `SYSVARS`）の最小�
 - 入力: `AH = 52h`
 - 出力: `ES:BX` = `sysvars_tbl` の先頭アドレス（`CF` 不変 / 変更なし）
 - 最小レイアウト:
-  - `[ES:BX - 2]` (`word`): 先頭 MCB セグメント（`PSP_SEG`）
+  - `[ES:BX - 2]` (`word`): 先頭 MCB セグメント（`PSP_SEG - 2` = `007Eh`、システム `'M'` MCB: owner `0008h`, size `0` → 次の MCB が `PSP_SEG - 1` = `007Fh`）
   - `[ES:BX + 0x20]` (`byte`): ブロックデバイス数（`2` = `A:`/`B:`）
   - `[ES:BX + 0x21]` (`byte`): `LASTDRIVE`（`2`）
   - `[ES:BX + 0x22]` (`18B`): `NUL` デバイスヘッダ（next=`FFFF:FFFF`, attr=`8004h`, name=`"NUL     "`）

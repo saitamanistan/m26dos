@@ -100,6 +100,43 @@ start:
     pop cx
     loop .lp
 
+    ; 4) Real 16-byte MCB header ('M'/'Z') at seg-1 and trailing 'Z' free MCB
+    mov ah, 0x48
+    mov bx, 0x0010
+    int 0x21
+    jc fail_4
+    mov [s1], ax
+    dec ax
+    mov es, ax
+    mov al, [es:0x00]
+    cmp al, 0x4D                ; 'M'
+    je .hdr_ok
+    cmp al, 0x5A                ; 'Z'
+    jne fail_4
+.hdr_ok:
+    cmp word [es:0x03], 0x0010
+    jne fail_4
+    ; Next MCB at s1 + 0x0010 must be 'Z' free (owner == 0)
+    mov ax, [s1]
+    add ax, 0x0010
+    mov es, ax
+    cmp byte [es:0x00], 0x5A
+    jne fail_4
+    cmp word [es:0x01], 0x0000
+    jne fail_4
+    ; Free s1 -> trailing 'Z' moves back to s1 - 1
+    mov es, [s1]
+    mov ah, 0x49
+    int 0x21
+    jc fail_4
+    mov ax, [s1]
+    dec ax
+    mov es, ax
+    cmp byte [es:0x00], 0x5A
+    jne fail_4
+    cmp word [es:0x01], 0x0000
+    jne fail_4
+
     mov dx, msg_ok
     jmp done
 
@@ -110,6 +147,9 @@ fail_2: mov dx, msg_f2
 fail_3:
     pop cx
     mov dx, msg_f3
+    jmp done
+fail_4:
+    mov dx, msg_f4
 
 done:
     mov ah, 0x09
@@ -124,6 +164,7 @@ msg_ok: db "MCBFREE:PASS", 0x0D, 0x0A, "$"
 msg_f1: db "MCBFREE:FAIL1", 0x0D, 0x0A, "$"
 msg_f2: db "MCBFREE:FAIL2", 0x0D, 0x0A, "$"
 msg_f3: db "MCBFREE:FAIL3", 0x0D, 0x0A, "$"
+msg_f4: db "MCBFREE:FAIL4", 0x0D, 0x0A, "$"
 """
 
 
