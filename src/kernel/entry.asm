@@ -82,6 +82,8 @@ kernel_body:
     mov [es:0x29 * 4 + 2], cs
     mov word [es:0x2F * 4], int2f_handler
     mov [es:0x2F * 4 + 2], cs
+    mov word [es:0x33 * 4], int33_handler
+    mov [es:0x33 * 4 + 2], cs
     mov word [es:0xDC * 4], intdc_handler
     mov [es:0xDC * 4 + 2], cs
 
@@ -182,6 +184,10 @@ int27_handler:
 
 int28_handler:
     ; DOS idle interrupt (called by TSRs / VZ filer while polling keyboard)
+    iret
+
+int33_handler:
+    ; Default mouse interrupt stub (SPEC-0051): returns safely (AX=0000h -> no mouse)
     iret
 
 int23_handler:
