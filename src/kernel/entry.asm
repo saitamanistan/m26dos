@@ -5041,7 +5041,7 @@ int21_handler:
     iret
 
 .fn_39:
-    ; MKDIR: DS:DX = ASCIIZ name
+    ; MKDIR: DS:DX = ASCIIZ name (supports hierarchical subdirectories)
     push bx
     push cx
     push dx
@@ -5067,15 +5067,20 @@ int21_handler:
     pop ds
     mov si, sfn_raw_buf
     call apply_path_drive
-    jc .fn39_fail
-    call strip_path_prefix
-    mov di, ext_empty
-    call parse_sfn_name
+    jc .fn39_fail_pnf_nr
     call load_fat_and_root
-    jc .fn39_fail
-    call find_root_entry_attr
-    jnc .fn39_fail              ; already exists
-    call find_free_root_slot
+    jc .fn39_fail_pnf
+    call resolve_sfn_parent_dir
+    jc .fn39_fail_pnf
+    ; Reject if a subdirectory or file with the same name already exists in parent
+    mov ax, [cur_op_dir_cl]
+    call dir_find_subdir_cl
+    jnc .fn39_fail
+    mov ax, [cur_op_dir_cl]
+    call find_dir_sfn_entry
+    jnc .fn39_fail
+    mov ax, [cur_op_dir_cl]
+    call find_free_dir_slot
     jc .fn39_fail
     push dx                     ; save dir slot
     call alloc_free_cluster
@@ -5087,10 +5092,12 @@ int21_handler:
     ; Zero new cluster in TMP_SEG and create "." and ".." entries
     mov word [cs:tmp_cache_cl], 0
     push ax
+    call get_cluster_bytes
+    mov cx, ax
+    shr cx, 1                   ; word count = cluster_bytes / 2
     mov ax, TMP_SEG
     mov es, ax
     xor di, di
-    mov cx, 512
     xor ax, ax
     rep stosw
     pop ax
@@ -5111,7 +5118,8 @@ int21_handler:
     mov al, ' '
     rep stosb
     mov byte [es:32 + 11], 0x10
-    mov word [es:32 + 26], 0    ; ".." parent = root (0)
+    mov ax, [cur_op_dir_cl]
+    mov [es:32 + 26], ax        ; ".." parent cluster (0=root)
     pop ax
 
     call cl_to_lba_cx
@@ -5121,13 +5129,13 @@ int21_handler:
     pop ax
     jc .fn39_fail
 
-    ; Write directory entry (attr = 0x10) into root slot DX (0..disk_root_entries-1)
+    ; Write directory entry (attr = 0x10) into parent slot DX
     push es
     push ax
     push dx
-    xor ax, ax
+    mov ax, [cur_op_dir_cl]
     mov bx, dx
-    call dir_read_entry         ; ES:SI -> root slot (ROOT_SEG or TMP_SEG)
+    call dir_read_entry         ; ES:SI -> slot (ROOT_SEG or TMP_SEG)
     pop dx
     jc .fn39_ent_err
     mov di, si
@@ -5143,8 +5151,14 @@ int21_handler:
     pop ax
     mov [es:di - 11 + 26], ax   ; first cluster
     pop es
+    cmp word [cur_op_dir_cl], 0
+    je .fn39_mark_root
+    call dir_flush_last_sub
+    jmp .fn39_sync
+.fn39_mark_root:
     mov ax, dx
     call mark_or_flush_root_idx
+.fn39_sync:
     call sync_fat_and_root
     call restore_path_drive
     xor ax, ax
@@ -5161,10 +5175,17 @@ int21_handler:
     pop ax
     pop es
     jmp .fn39_fail
+.fn39_fail_pnf:
+    call restore_path_drive
+.fn39_fail_pnf_nr:
+    mov word [last_err_ax], 0x0003
+    mov ax, 0x0003
+    jmp .fn39_err_out
 .fn39_fail:
     call restore_path_drive
     mov word [last_err_ax], 0x0005
     mov ax, 0x0005
+.fn39_err_out:
     pop es
     pop ds
     pop di
