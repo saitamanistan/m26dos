@@ -10116,15 +10116,19 @@ try_exec_exe:
 .reloc_done:
     pop ds
 
-    ; Reset process state and write real 16-byte MCB header at PSP_SEG-1
+    ; Reset process state and write DOS sentinel 'M' MCB (PSP_SEG-2) + PSP 'Z' MCB (PSP_SEG-1)
     call reset_proc_state
+    mov ax, PSP_SEG - 2
+    mov bl, 0x4D                ; 'M'
+    mov cx, 0x0008              ; owner = DOS system
+    xor dx, dx                  ; size = 0 -> next MCB is PSP_SEG - 1
+    call mcb_write_hdr
     mov ax, PSP_SEG - 1
-    mov es, ax
-    mov byte [es:0x00], 'Z'
-    mov word [es:0x01], PSP_SEG
-    mov ax, [mcb_limit_seg]
-    sub ax, PSP_SEG
-    mov [es:0x03], ax
+    mov bl, 0x5A                ; 'Z'
+    mov cx, PSP_SEG
+    mov dx, [mcb_limit_seg]
+    sub dx, PSP_SEG
+    call mcb_write_hdr
 
     ; Build minimal 256-byte PSP at PSP_SEG:0000
     mov ax, PSP_SEG
@@ -10149,7 +10153,8 @@ try_exec_exe:
     call calc_mz_mcb_next
     pop es
     mov [mcb_next_seg], ax
-    call mcb_sync_psp_and_tail
+    ; Keep PSP_SEG MCB as a single 'Z' block spanning PSP_SEG..mcb_limit_seg
+    ; (standard MS-DOS contract: EXE owns all free conventional RAM until it calls AH=4Ah).
 
     ; Jump to (exe_cs:exe_ip) with DS=ES=PSP_SEG, SS:SP=(exe_ss:exe_sp)
     cli
@@ -12590,7 +12595,7 @@ dpb_b:
     db 0                        ; +18 access flag
     dw 0xFFFF, 0xFFFF           ; +19 next DPB
     times 4 db 0                ; +1D..+20 (total 33B)
-sysvars_mcb_ptr: dw PSP_SEG - 1 ; [ES:BX - 2] = first MCB segment
+sysvars_mcb_ptr: dw PSP_SEG - 2 ; [ES:BX - 2] = first MCB segment (DOS 'M' sentinel before PSP_SEG-1)
 sysvars_tbl:
     times 0x20 db 0             ; +0x00..+0x1F (DPB/SFT/CDS pointers reserved)
     db 2                        ; +0x20: number of block devices (A:/B:)
