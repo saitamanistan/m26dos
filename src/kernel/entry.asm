@@ -4685,7 +4685,7 @@ int21_handler:
     call iret_set_cf
     iret
 
-; AX=4B01h: Load .COM without executing (SPEC-0050)
+; AX=4B01h: Load .COM or MZ .EXE without executing (SPEC-0050)
 .fn_4b_load_only:
     push bx
     push cx
@@ -4721,21 +4721,87 @@ int21_handler:
     jc .fn4b1_nf
     call find_dir_sfn_entry
     jc .fn4b1_nf
-    ; AX = first_cluster; target PSP = mcb_next_seg, image at mcb_next_seg + 0x10 (seg:0100)
+    ; AX = first_cluster; target PSP = mcb_next_seg, image at mcb_next_seg + 0x10
     mov dx, [mcb_next_seg]
     push dx                     ; save child PSP seg
+    push ax                     ; save first_cluster
+    ; Build minimal 256-byte child PSP at child_psp:0000
     mov es, dx
+    xor di, di
+    mov cx, 128
+    xor ax, ax
+    rep stosw
     mov word [es:0x0000], 0x20CD
-    add dx, 0x0010              ; load at PSP:0100
+    mov ax, [mcb_limit_seg]
+    mov [es:0x0002], ax
+    mov ax, [cur_psp]
+    mov [es:0x0016], ax
+    pop ax                      ; restore first_cluster
+    add dx, 0x0010              ; load at child_psp + 0x10
     call load_chain_to_seg
     call restore_path_drive
-    pop ax                      ; AX = child PSP seg
+    pop bx                      ; BX = child PSP seg
+    mov [cur_psp], bx           ; active PSP is now the loaded child
+    ; Check MZ/ZM header at child_psp + 0x10:0000
+    mov ax, bx
+    add ax, 0x0010
+    mov es, ax
+    mov ax, [es:0x00]
+    cmp ax, 0x5A4D
+    je .fn4b1_mz
+    cmp ax, 0x4D5A
+    je .fn4b1_mz
+    ; Non-MZ (.COM / raw): SS:SP = child_psp:FFFE, CS:IP = child_psp:0100
+    mov ax, bx
     pop bx                      ; caller BX
     pop es                      ; caller ES
     mov word [es:bx + 0x0E], 0xFFFE
     mov [es:bx + 0x10], ax      ; SS
     mov word [es:bx + 0x12], 0x0100
     mov [es:bx + 0x14], ax      ; CS
+    jmp .fn4b1_done
+.fn4b1_mz:
+    ; Relocate MZ .EXE loaded at ES = child_psp + 0x10
+    mov cx, [es:0x06]           ; e_crlc
+    mov ax, [es:0x08]           ; e_cparhdr
+    mov dx, es
+    add dx, ax                  ; DX = image_seg
+    mov ax, [es:0x0E]
+    add ax, dx
+    mov [exe_ss], ax
+    mov ax, [es:0x10]
+    mov [exe_sp], ax
+    mov ax, [es:0x14]
+    mov [exe_ip], ax
+    mov ax, [es:0x16]
+    add ax, dx
+    mov [exe_cs], ax
+    mov si, [es:0x18]           ; e_lfarlc
+    push ds
+    test cx, cx
+    jz .fn4b1_rel_done
+.fn4b1_rel:
+    mov di, [es:si]
+    mov ax, [es:si + 2]
+    add si, 4
+    add ax, dx
+    mov ds, ax
+    add [di], dx
+    loop .fn4b1_rel
+.fn4b1_rel_done:
+    pop ds
+    ; Copy cmdline from caller param block if present (before popping ES:BX)
+    pop bx                      ; caller BX
+    pop es                      ; caller ES
+    mov ax, [exe_sp]
+    mov [es:bx + 0x0E], ax
+    mov ax, [exe_ss]
+    mov [es:bx + 0x10], ax
+    mov ax, [exe_ip]
+    mov [es:bx + 0x12], ax
+    mov ax, [exe_cs]
+    mov [es:bx + 0x14], ax
+.fn4b1_done:
     pop es
     pop ds
     pop di
