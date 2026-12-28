@@ -8035,6 +8035,7 @@ load_fat_and_root:
     mov byte [cs:fat_dirty_mask], 0
     mov word [cs:root_dirty_mask], 0
     mov word [cs:tmp_cache_cl], 0
+    mov word [cs:alloc_hint_cl], 2
     call sync_hdd_for_cur
     call is_cur_hdd
     je .reload_hdd
@@ -10242,11 +10243,13 @@ set_fat12_cluster:
     pop bx
     ret
 
-; alloc_free_cluster: scans FAT1 for free cluster -> CF=0, AX=cluster (marked 0FFFh)
+; alloc_free_cluster: scans FAT1 for free cluster -> CF=0, AX=cluster (marked EOC)
+; Uses alloc_hint_cl (reset on FAT reload) for O(1) sequential allocation with wrap-around.
 alloc_free_cluster:
     push bx
     push cx
     push dx
+    push si
     mov bx, [cs:disk_max_cl]
     cmp byte [cs:cur_drive], 1
     jne .max_ok
@@ -10254,23 +10257,52 @@ alloc_free_cluster:
     jbe .max_ok
     mov bx, 1223
 .max_ok:
+    mov cx, [cs:alloc_hint_cl]
+    cmp cx, 2
+    jb .hint_reset
+    cmp cx, bx
+    jb .hint_ok
+.hint_reset:
     mov cx, 2
+.hint_ok:
+    mov si, cx                  ; SI = starting cluster (for wrap-around stop)
+    xor dx, dx                  ; DL = 0 (first pass), 1 (wrapped pass)
 .loop:
     cmp cx, bx
+    jb .chk_wrap_end
+    test dl, dl
+    jnz .full
+    mov dl, 1
+    mov cx, 2
+.chk_wrap_end:
+    test dl, dl
+    jz .probe
+    cmp cx, si
     jae .full
+.probe:
     mov ax, cx
     call next_fat12_cluster
     test ax, ax
     jnz .next
     mov ax, cx
+    push dx
     mov dx, 0x0FFF
     call is_cur_fat16
     jne .mark_eoc
     mov dx, 0xFFFF
 .mark_eoc:
     call set_fat12_cluster
+    pop dx
+    mov ax, cx
+    inc ax
+    cmp ax, bx
+    jb .save_hint
+    mov ax, 2
+.save_hint:
+    mov [cs:alloc_hint_cl], ax
     mov ax, cx
     clc
+    pop si
     pop dx
     pop cx
     pop bx
@@ -10280,10 +10312,13 @@ alloc_free_cluster:
     jmp .loop
 .full:
     stc
+    pop si
     pop dx
     pop cx
     pop bx
     ret
+
+alloc_hint_cl: dw 2
 
 ; free_fat12_chain: AX=first cluster
 free_fat12_chain:
