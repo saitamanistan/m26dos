@@ -62,6 +62,7 @@ BOOT_TESTS = [
     "tests/boot/run_mz_overlay_load_unicorn.py",
     "tests/boot/run_stress_unicorn.py",
     "tests/boot/run_repeat_exec_unicorn.py",
+    "tests/boot/run_sfn_space_unicorn.py",
     "tests/boot/run_ioctl_unicorn.py",
     "tests/boot/run_sysvars_unicorn.py",
     "tests/boot/run_datetime_set_unicorn.py",
