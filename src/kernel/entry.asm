@@ -4771,20 +4771,25 @@ int21_handler:
     mov [es:bx + 0x14], ax      ; CS
     jmp .fn4b1_done
 .fn4b1_mz:
-    ; Relocate MZ .EXE loaded at ES = child_psp + 0x10
+    ; Relocate MZ .EXE loaded at ES = child_psp + 0x10 and strip the MZ header
+    ; so the load module sits at image_seg = child_psp + 0x10 (MS-DOS contract).
     mov cx, [es:0x06]           ; e_crlc
     mov ax, [es:0x08]           ; e_cparhdr
-    mov dx, es
-    add dx, ax                  ; DX = image_seg
+    mov bx, es                  ; BX = final image_seg (child_psp + 0x10)
+    mov dx, bx
+    add dx, ax                  ; DX = raw_image_seg (child_psp + 0x10 + e_cparhdr)
+    push ax                     ; save e_cparhdr for header-strip shift
+    mov ax, [es:0x04]           ; e_cp (512-byte pages in file)
+    push ax                     ; save e_cp for header-strip shift
     mov ax, [es:0x0E]
-    add ax, dx
+    add ax, bx
     mov [exe_ss], ax
     mov ax, [es:0x10]
     mov [exe_sp], ax
     mov ax, [es:0x14]
     mov [exe_ip], ax
     mov ax, [es:0x16]
-    add ax, dx
+    add ax, bx
     mov [exe_cs], ax
     mov si, [es:0x18]           ; e_lfarlc
     push ds
@@ -4794,12 +4799,46 @@ int21_handler:
     mov di, [es:si]
     mov ax, [es:si + 2]
     add si, 4
-    add ax, dx
+    add ax, dx                  ; patch inside raw_image_seg while header is present
     mov ds, ax
-    add [di], dx
+    add [di], bx                ; relocate relative to final image_seg
     loop .fn4b1_rel
 .fn4b1_rel_done:
     pop ds
+    pop ax                      ; AX = e_cp
+    pop cx                      ; CX = e_cparhdr
+    test cx, cx
+    jz .fn4b1_shift_done
+    test ax, ax
+    jz .fn4b1_shift_done
+    ; Total paragraphs to move = e_cp * 32 - e_cparhdr (safe for >64 KB EXEs)
+    shl ax, 1
+    shl ax, 1
+    shl ax, 1
+    shl ax, 1
+    shl ax, 1                   ; AX = e_cp * 32 paragraphs
+    sub ax, cx
+    jbe .fn4b1_shift_done
+    push ds
+    mov dx, bx                  ; DX = dst seg (image_seg)
+    add cx, bx                  ; CX = src seg (raw_image_seg)
+    mov bx, ax                  ; BX = remaining paragraphs
+    cld
+.fn4b1_shift_para:
+    mov ds, cx
+    mov es, dx
+    xor si, si
+    xor di, di
+    push cx
+    mov cx, 8                   ; 8 words = 16 bytes (1 paragraph)
+    rep movsw
+    pop cx
+    inc cx
+    inc dx
+    dec bx
+    jnz .fn4b1_shift_para
+    pop ds
+.fn4b1_shift_done:
     ; Copy cmdline from caller param block if present (before popping ES:BX)
     pop bx                      ; caller BX
     pop es                      ; caller ES

@@ -59,9 +59,9 @@ start:
     cmp word [pb + 0x0E], 0x0400
     jne .fail_sp
 
-    ; image_seg = child_psp + 0x10 + e_cparhdr(2)
+    ; image_seg = child_psp + 0x10 (MZ header stripped per MS-DOS contract)
     mov ax, [child_psp]
-    add ax, 0x0012
+    add ax, 0x0010
     mov [img_seg], ax
 
     ; Verify CS == image_seg + e_cs(0x0001)
