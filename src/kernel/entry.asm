@@ -7770,6 +7770,16 @@ load_fat_and_root:
     mov al, [cs:cur_drive]
     cmp al, [cs:fat_root_cached_drv]
     jne .reload
+    ; HDD (non-removable): trust cached metadata
+    call is_cur_hdd
+    je .hit
+    ; FDD (removable): if cache is clean, reload so disk swaps are detected immediately
+    cmp byte [cs:fat_dirty_mask], 0
+    jne .hit
+    cmp word [cs:root_dirty_mask], 0
+    jne .hit
+    jmp .do_reload
+.hit:
     clc
     ret
 .reload:
