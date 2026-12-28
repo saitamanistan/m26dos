@@ -4303,7 +4303,7 @@ int21_handler:
     iret
 
 .fn_4f:
-    ; FindNext
+    ; FindNext: restore per-DTA search state from dta_seg:dta_off (+00h..+10h)
     push bx
     push cx
     push dx
@@ -4311,6 +4311,27 @@ int21_handler:
     push di
     push ds
     push es
+    push cs
+    pop ds
+    push ds
+    pop es
+    mov ax, [dta_seg]
+    mov ds, ax
+    mov si, [cs:dta_off]
+    mov al, [si + 0x00]
+    mov [cs:ff_drive], al
+    mov al, [si + 0x0C]
+    xor ah, ah
+    mov [cs:ff_attr], ax
+    mov ax, [si + 0x0D]
+    mov [cs:ff_idx], ax
+    mov ax, [si + 0x0F]
+    mov [cs:ff_dir_cl], ax
+    inc si                      ; DS:SI -> DTA+01h (11-byte ff_pat)
+    mov di, ff_pat
+    mov cx, 11
+    cld
+    rep movsb
     push cs
     pop ds
     mov al, [cur_drive]
@@ -11899,10 +11920,25 @@ find_next_match:
 .fn_nul:
     mov byte [di], 0
 
-    ; Write FindData to dta_seg:dta_off
+    ; Write per-DTA FindFirst/FindNext state (+00h..+10h) and FindData (+15h..+2Ah) to dta_seg:dta_off
     mov ax, [dta_seg]
     mov es, ax
     mov di, [dta_off]
+    mov al, [ff_drive]
+    mov [es:di + 0x00], al
+    push di
+    inc di                      ; ES:DI -> DTA+01h
+    mov si, ff_pat
+    mov cx, 11
+    cld
+    rep movsb
+    pop di
+    mov al, [ff_attr]
+    mov [es:di + 0x0C], al
+    mov ax, [ff_idx]
+    mov [es:di + 0x0D], ax
+    mov ax, [ff_dir_cl]
+    mov [es:di + 0x0F], ax
     mov al, [ff_tmp_attr]
     mov [es:di + 0x15], al
     mov ax, [ff_tmp_time]

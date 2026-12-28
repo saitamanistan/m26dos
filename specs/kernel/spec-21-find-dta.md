@@ -11,8 +11,8 @@
 | `1Ah` | `DS:DX` = DTA アドレス | `dta_seg:dta_off` を保存 | — |
 | `2Fh` | — | `ES:BX` = `dta_seg:dta_off` | — |
 | `4300h` | `DS:DX` = ASCIIZ パス | `CX` = 属性（ルート `"A:\"` / `""` / `"."` は `0x0010`） | `AX=0002h` |
-| `4Eh` | `DS:DX` = ワイルドカードパターン, `CX` = 属性 | DTA に 43B FindData 書込（`+15h` attr, `+16h` time, `+18h` date, `+1Ah` size, `+1Eh` `"NAME.EXT\0"`） | `AX=0012h` |
-| `4Fh` | — | 次のエントリを DTA に書込 | `AX=0012h` |
+| `4Eh` | `DS:DX` = ワイルドカードパターン, `CX` = 属性 | DTA に 43B FindData 書込（`+00h..+10h` に検索状態: `+00h` drive, `+01h..+0Bh` 11B パターン, `+0Ch` attr, `+0Dh` next index, `+0Fh` dir cluster、`+15h` attr, `+16h` time, `+18h` date, `+1Ah` size, `+1Eh` `"NAME.EXT\0"`） | `AX=0012h` |
+| `4Fh` | — | 現在の DTA (`+00h..+10h`) から検索状態を復元して次のエントリを DTA に書込（子プロセスや別 DTA でのネスト `4Eh` に破壊されない） | `AX=0012h` |
 | `6601h` | — | `BX = DX = 932`（CP932） | — |
 
 ## `UNVERIFIED`
