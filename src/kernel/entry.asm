@@ -1240,7 +1240,7 @@ int21_handler:
 .fn_02:
     push ax
     mov al, dl
-    call kbd_echo_al
+    call stdout_put_al
     pop ax
     mov al, dl
     iret
@@ -1401,7 +1401,7 @@ int21_handler:
     lodsb
     cmp al, '$'
     je .fn_09_done
-    call kbd_echo_al
+    call stdout_put_al
     jmp .fn_09_loop
 .fn_09_done:
     pop si
@@ -4478,24 +4478,88 @@ int21_handler:
 
 .fn_4a:
     ; Resize memory block: ES=block seg, BX=new size in paragraphs
-    ; Update bump watermark if resizing the main PSP block (0060h).
+    ; Handles current PSP (cur_psp / PSP_SEG) and mcb_alloc_tab entries (Issue #71).
     push ax
+    push cx
+    push dx
+    push si
     mov ax, es
+    cmp ax, [cs:cur_psp]
+    je .fn_4a_psp
     cmp ax, PSP_SEG
-    jne .fn_4a_ok
+    je .fn_4a_psp
+    ; Search active entries in mcb_alloc_tab (16 * 5 bytes)
+    mov si, mcb_alloc_tab
+    mov cx, 16
+.fn_4a_find:
+    cmp byte [cs:si + 4], 1
+    jne .fn_4a_fnext
+    cmp [cs:si], ax
+    jne .fn_4a_fnext
+    ; Found live allocation: check if at tail (seg + old_paras == mcb_next_seg)
+    mov dx, [cs:si + 2]         ; DX = old_paras
+    push ax
+    add ax, dx
+    cmp ax, [cs:mcb_next_seg]
+    pop ax
+    je .fn_4a_tail
+    ; Non-tail block: cannot grow past adjacent allocation
+    cmp bx, dx
+    jbe .fn_4a_ok
+    mov bx, dx                  ; BX = max available (current size)
+    jmp .fn_4a_err_oom
+.fn_4a_tail:
+    add ax, bx
+    jc .fn_4a_oom
+    cmp ax, [cs:mcb_limit_seg]
+    ja .fn_4a_oom
+    mov [cs:si + 2], bx
+    mov [cs:mcb_next_seg], ax
+    jmp .fn_4a_ok
+.fn_4a_fnext:
+    add si, 5
+    loop .fn_4a_find
+    ; Unknown segment: still reject requests exceeding mcb_limit_seg (e.g. BX=FFFFh)
+    add ax, bx
+    jc .fn_4a_oom
+    cmp ax, [cs:mcb_limit_seg]
+    ja .fn_4a_oom
+    jmp .fn_4a_ok
+.fn_4a_psp:
     add ax, bx
     jc .fn_4a_oom
     cmp ax, [cs:mcb_limit_seg]
     ja .fn_4a_oom
     mov [cs:mcb_next_seg], ax
+    ; Update MCB header size word at (ES - 1):0003h if ES > 0
+    mov ax, es
+    test ax, ax
+    jz .fn_4a_ok
+    push es
+    dec ax
+    mov es, ax
+    mov [es:0x03], bx
+    pop es
 .fn_4a_ok:
+    pop si
+    pop dx
+    pop cx
     pop ax
     call iret_clr_cf
     iret
 .fn_4a_oom:
-    mov bx, [cs:mcb_limit_seg]
     mov ax, es
+    cmp ax, [cs:mcb_limit_seg]
+    jae .fn_4a_oom_zero
+    mov bx, [cs:mcb_limit_seg]
     sub bx, ax
+    jmp .fn_4a_err_oom
+.fn_4a_oom_zero:
+    xor bx, bx
+.fn_4a_err_oom:
+    pop si
+    pop dx
+    pop cx
     pop ax
     mov ax, 0x0008
     call iret_set_cf
@@ -4702,10 +4766,15 @@ int21_handler:
     call find_dir_sfn_entry
     jc .fn_4b_notfound
 
-    ; AX = first cluster; pick child PSP at mcb_next_seg
+    ; AX = first cluster; leave 1 paragraph at mcb_next_seg for child MCB header
     mov bx, [mcb_next_seg]
+    inc bx
+    jc .fn_4b_oom
+    cmp bx, [mcb_limit_seg]
+    jae .fn_4b_oom
     mov [exec_child_psp], bx
     add bx, 0x10
+    jc .fn_4b_oom
     cmp bx, [mcb_limit_seg]
     jae .fn_4b_oom
     mov [exec_seg], bx
@@ -4862,12 +4931,8 @@ int21_handler:
     loop .fn_4b_mz_rel
 .fn_4b_mz_rel_done:
     pop ds
+    call calc_mz_mcb_next
     pop es
-    mov ax, [exec_seg]
-    cmp ax, [mcb_limit_seg]
-    jbe .fn_4b_mz_mcb_ok
-    mov ax, [mcb_limit_seg]
-.fn_4b_mz_mcb_ok:
     mov [mcb_next_seg], ax
     cli
     mov ds, bx
@@ -4981,7 +5046,7 @@ int21_handler:
     iret
 
 .fn_39:
-    ; MKDIR: DS:DX = ASCIIZ name
+    ; MKDIR: DS:DX = ASCIIZ name (supports hierarchical subdirectories)
     push bx
     push cx
     push dx
@@ -5007,15 +5072,20 @@ int21_handler:
     pop ds
     mov si, sfn_raw_buf
     call apply_path_drive
-    jc .fn39_fail
-    call strip_path_prefix
-    mov di, ext_empty
-    call parse_sfn_name
+    jc .fn39_fail_pnf_nr
     call load_fat_and_root
-    jc .fn39_fail
-    call find_root_entry_attr
-    jnc .fn39_fail              ; already exists
-    call find_free_root_slot
+    jc .fn39_fail_pnf
+    call resolve_sfn_parent_dir
+    jc .fn39_fail_pnf
+    ; Reject if a subdirectory or file with the same name already exists in parent
+    mov ax, [cur_op_dir_cl]
+    call dir_find_subdir_cl
+    jnc .fn39_fail
+    mov ax, [cur_op_dir_cl]
+    call find_dir_sfn_entry
+    jnc .fn39_fail
+    mov ax, [cur_op_dir_cl]
+    call find_free_dir_slot
     jc .fn39_fail
     push dx                     ; save dir slot
     call alloc_free_cluster
@@ -5027,10 +5097,12 @@ int21_handler:
     ; Zero new cluster in TMP_SEG and create "." and ".." entries
     mov word [cs:tmp_cache_cl], 0
     push ax
+    call get_cluster_bytes
+    mov cx, ax
+    shr cx, 1                   ; word count = cluster_bytes / 2
     mov ax, TMP_SEG
     mov es, ax
     xor di, di
-    mov cx, 512
     xor ax, ax
     rep stosw
     pop ax
@@ -5051,7 +5123,8 @@ int21_handler:
     mov al, ' '
     rep stosb
     mov byte [es:32 + 11], 0x10
-    mov word [es:32 + 26], 0    ; ".." parent = root (0)
+    mov ax, [cur_op_dir_cl]
+    mov [es:32 + 26], ax        ; ".." parent cluster (0=root)
     pop ax
 
     call cl_to_lba_cx
@@ -5061,13 +5134,13 @@ int21_handler:
     pop ax
     jc .fn39_fail
 
-    ; Write directory entry (attr = 0x10) into root slot DX (0..disk_root_entries-1)
+    ; Write directory entry (attr = 0x10) into parent slot DX
     push es
     push ax
     push dx
-    xor ax, ax
+    mov ax, [cur_op_dir_cl]
     mov bx, dx
-    call dir_read_entry         ; ES:SI -> root slot (ROOT_SEG or TMP_SEG)
+    call dir_read_entry         ; ES:SI -> slot (ROOT_SEG or TMP_SEG)
     pop dx
     jc .fn39_ent_err
     mov di, si
@@ -5083,8 +5156,14 @@ int21_handler:
     pop ax
     mov [es:di - 11 + 26], ax   ; first cluster
     pop es
+    cmp word [cur_op_dir_cl], 0
+    je .fn39_mark_root
+    call dir_flush_last_sub
+    jmp .fn39_sync
+.fn39_mark_root:
     mov ax, dx
     call mark_or_flush_root_idx
+.fn39_sync:
     call sync_fat_and_root
     call restore_path_drive
     xor ax, ax
@@ -5101,10 +5180,17 @@ int21_handler:
     pop ax
     pop es
     jmp .fn39_fail
+.fn39_fail_pnf:
+    call restore_path_drive
+.fn39_fail_pnf_nr:
+    mov word [last_err_ax], 0x0003
+    mov ax, 0x0003
+    jmp .fn39_err_out
 .fn39_fail:
     call restore_path_drive
     mov word [last_err_ax], 0x0005
     mov ax, 0x0005
+.fn39_err_out:
     pop es
     pop ds
     pop di
@@ -6155,6 +6241,33 @@ int21_exit_common:
     mov sp, 0x0FFE
     sti
     jmp shell_loop
+
+; stdout_put_al: outputs AL to redirected handle 1 (redir_hdl_1) if set, else console.
+stdout_put_al:
+    cmp word [cs:redir_hdl_1], 0xFFFF
+    jne .redir
+    call kbd_echo_al
+    ret
+.redir:
+    push ax
+    push bx
+    push cx
+    push dx
+    push ds
+    mov [cs:stdout_ch_buf], al
+    push cs
+    pop ds
+    mov dx, stdout_ch_buf
+    mov cx, 1
+    mov bx, [cs:redir_hdl_1]
+    mov ah, 0x40
+    int 0x21
+    pop ds
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
 
 ; Stack layout on entry to these tiny helpers: [ret][IP][CS][FLAGS]
 iret_set_cf:
@@ -7449,6 +7562,9 @@ do_dir:
     call print_crlf
 
     mov byte [lfn_active], 0
+    mov word [dir_file_cnt], 0
+    mov word [dir_total_lo], 0
+    mov word [dir_total_hi], 0
     xor bx, bx                  ; entry index
     push es
 .entry_loop:
@@ -7485,6 +7601,9 @@ do_dir:
     jnz .print_dir_tag
     mov ax, [es:bx + 28]        ; file size 32-bit DX:AX
     mov dx, [es:bx + 30]
+    inc word [dir_file_cnt]
+    add [dir_total_lo], ax
+    adc [dir_total_hi], dx
     call print_u32_dec
     jmp .after_size
 .print_dir_tag:
@@ -7528,6 +7647,32 @@ do_dir:
     pop bx
 .dir_done:
     pop es
+    ; Print file count & total bytes
+    mov ax, [dir_file_cnt]
+    xor dx, dx
+    call print_u32_dec
+    mov dx, msg_dir_files
+    mov ah, 0x09
+    int 0x21
+    mov ax, [dir_total_lo]
+    mov dx, [dir_total_hi]
+    call print_u32_dec
+    mov dx, msg_dir_bytes
+    mov ah, 0x09
+    int 0x21
+    ; Print free bytes via INT 21h AH=36h (DL = cur_drive + 1)
+    mov dl, [cur_drive]
+    inc dl
+    mov ah, 0x36
+    int 0x21
+    cmp ax, 0xFFFF
+    je .dir_restore
+    mul cx                      ; AX = cluster_bytes (512..32768)
+    mul bx                      ; DX:AX = free_bytes (32-bit)
+    call print_u32_dec
+    mov dx, msg_dir_free
+    mov ah, 0x09
+    int 0x21
     jmp .dir_restore
 .dir_err:
     mov dx, msg_disk_err
@@ -7657,6 +7802,16 @@ load_fat_and_root:
     mov al, [cs:cur_drive]
     cmp al, [cs:fat_root_cached_drv]
     jne .reload
+    ; HDD (non-removable): trust cached metadata
+    call is_cur_hdd
+    je .hit
+    ; FDD (removable): if cache is clean, reload so disk swaps are detected immediately
+    cmp byte [cs:fat_dirty_mask], 0
+    jne .hit
+    cmp word [cs:root_dirty_mask], 0
+    jne .hit
+    jmp .do_reload
+.hit:
     clc
     ret
 .reload:
@@ -9097,6 +9252,10 @@ reset_proc_state:
     mov cx, FTAB_SLOTS * 3      ; ftab_dir_cl + ftab_size_hi + ftab_pos_hi
     xor ax, ax
     rep stosw
+    mov di, mcb_alloc_tab
+    mov cx, 16 * 5
+    xor al, al
+    rep stosb
     mov word [tmp_cache_cl], 0
     mov ax, [cur_base_psp]
     mov [dta_seg], ax
@@ -9270,8 +9429,12 @@ try_exec_exe:
     call copy_psp_cmdline
     pop es
 
-    ; Reset bump allocator above loaded EXE
-    mov ax, [exec_seg]
+    ; Reset bump allocator above loaded EXE, e_minalloc, and initial stack (Issue #71)
+    push es
+    mov ax, PSP_SEG + 0x10
+    mov es, ax
+    call calc_mz_mcb_next
+    pop es
     mov [mcb_next_seg], ax
 
     ; Jump to (exe_cs:exe_ip) with DS=ES=PSP_SEG, SS:SP=(exe_ss:exe_sp)
@@ -10034,6 +10197,54 @@ get_cluster_paras:
 .fdd:
     mov ax, 0x40
     pop cx
+    ret
+
+; calc_mz_mcb_next: ES = MZ load_base, CS:exec_seg/exe_ss/exe_sp/mcb_limit_seg set
+; Returns AX = clamp(max(exec_seg, exec_seg + e_minalloc, exe_ss + ceil(exe_sp/16)), mcb_limit_seg)
+calc_mz_mcb_next:
+    push bx
+    push cx
+    mov ax, [cs:exec_seg]
+    mov cx, [cs:mcb_limit_seg]
+    cmp ax, cx
+    jbe .base_ok
+    mov ax, cx
+.base_ok:
+    ; exec_seg + e_minalloc
+    mov bx, [cs:exec_seg]
+    add bx, [es:0x0A]           ; e_minalloc
+    jc .use_limit
+    cmp bx, cx
+    ja .use_limit
+    cmp bx, ax
+    jbe .chk_stk
+    mov ax, bx
+.chk_stk:
+    ; exe_ss + ceil(exe_sp / 16)
+    mov bx, [cs:exe_sp]
+    add bx, 15
+    jnc .sp_shr
+    mov bx, 0x1000              ; full 64 KiB if SP >= FFF1h
+    jmp .sp_add_ss
+.sp_shr:
+    push cx
+    mov cl, 4
+    shr bx, cl
+    pop cx
+.sp_add_ss:
+    add bx, [cs:exe_ss]
+    jc .use_limit
+    cmp bx, cx
+    ja .use_limit
+    cmp bx, ax
+    jbe .done
+    mov ax, bx
+    jmp .done
+.use_limit:
+    mov ax, cx
+.done:
+    pop cx
+    pop bx
     ret
 
 ; validate_mz_image: ES = load_base, AX = loaded_paras -> CF=0 valid, CF=1 truncated/invalid
@@ -11387,6 +11598,7 @@ net_machine_name: db "M26DOS         ", 0
 con_dev_info: db 0x83
 redir_hdl_1: dw 0xFFFF
 redir_hdl_2: dw 0xFFFF
+stdout_ch_buf: db 0
 indos_flag:  db 0
 lock_tab:    times (16 * 7) db 0 ; handle(2), off_lo(2), len_lo(2), used(1)
 cur_cp:     dw 932
@@ -11567,6 +11779,12 @@ msg_prompt:  db "A:\>", '$'
 msg_ver:     db "m26dos 0.1.0 (MS-DOS 3.30 compatible core)", 0x0D, 0x0A, '$'
 msg_dir_hdr: db "Directory of A:\", 0x0D, 0x0A, '$'
 msg_dir_hdr_np: db "Directory of ", '$'
+msg_dir_files:  db " file(s) ", '$'
+msg_dir_bytes:  db " bytes", 0x0D, 0x0A, '$'
+msg_dir_free:   db " bytes free", 0x0D, 0x0A, '$'
+dir_file_cnt:   dw 0
+dir_total_lo:   dw 0
+dir_total_hi:   dw 0
 msg_dir_tag: db "<DIR>", '$'
 msg_inv_dir: db "Invalid directory", 0x0D, 0x0A, '$'
 msg_bad_drive: db "Invalid drive specification", 0x0D, 0x0A, '$'
