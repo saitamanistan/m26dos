@@ -190,6 +190,75 @@ int33_handler:
     ; Default mouse interrupt stub (SPEC-0051): returns safely (AX=0000h -> no mouse)
     iret
 
+; Write 16-byte MCB header at AX:0000: BL=sig ('M'/'Z'), CX=owner, DX=size (paras)
+mcb_write_hdr:
+    push es
+    push di
+    mov es, ax
+    xor di, di
+    mov [es:0x00], bl
+    mov [es:0x01], cx
+    mov [es:0x03], dx
+    mov word [es:0x05], 0
+    mov word [es:0x07], 0
+    mov word [es:0x09], 0
+    mov word [es:0x0B], 0
+    mov word [es:0x0D], 0
+    pop di
+    pop es
+    ret
+
+; Maintain trailing free 'Z' MCB at mcb_next_seg (when < mcb_limit_seg)
+mcb_sync_tail:
+    push ax
+    push bx
+    push cx
+    push dx
+    mov ax, [cs:mcb_next_seg]
+    mov dx, [cs:mcb_limit_seg]
+    cmp ax, dx
+    jae .mst_done
+    sub dx, ax
+    dec dx
+    mov bl, 0x5A                ; 'Z'
+    xor cx, cx                  ; owner = 0 (free)
+    call mcb_write_hdr
+.mst_done:
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; Write MCB header for cur_psp at (cur_psp - 1) and trailing free 'Z' MCB at mcb_next_seg
+mcb_sync_psp_and_tail:
+    push ax
+    push bx
+    push cx
+    push dx
+    mov cx, [cs:cur_psp]
+    test cx, cx
+    jz .mspt_tail
+    mov ax, cx
+    dec ax
+    mov dx, [cs:mcb_next_seg]
+    sub dx, cx
+    mov bl, 0x4D                ; 'M'
+    mov cx, [cs:mcb_next_seg]
+    cmp cx, [cs:mcb_limit_seg]
+    jb .mspt_sig_ok
+    mov bl, 0x5A                ; 'Z'
+.mspt_sig_ok:
+    mov cx, [cs:cur_psp]
+    call mcb_write_hdr
+.mspt_tail:
+    call mcb_sync_tail
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
 int23_handler:
     ; Default Ctrl+C / Ctrl+Break handler (SPEC-0035)
     iret
@@ -4436,40 +4505,70 @@ int21_handler:
     iret
 
 .fn_48:
-    ; Allocate memory block (with tail-rewind tracking): BX=paragraphs
-    ; Returns AX=seg or CF=1, AX=0008h, BX=largest free
+    ; Allocate memory block with 16-byte MCB header ('M'/'Z') at seg-1: BX=paragraphs
+    ; Returns AX=user_seg or CF=1, AX=0008h, BX=largest free
     push cx
     push dx
     push si
-    mov ax, [cs:mcb_next_seg]
+    push bx
+    mov ax, [cs:mcb_next_seg]   ; AX = mcb_seg
     mov cx, ax
-    add cx, bx
+    inc cx                      ; CX = user_seg
     jc .fn_48_oom
-    cmp cx, [cs:mcb_limit_seg]
+    mov dx, cx
+    add dx, bx                  ; DX = new mcb_next_seg
+    jc .fn_48_oom
+    cmp dx, [cs:mcb_limit_seg]
     ja .fn_48_oom
-    mov [cs:mcb_next_seg], cx
-    ; Record (AX=seg, BX=paras, state=1) in mcb_alloc_tab (16 * 5 bytes)
+    mov [cs:mcb_next_seg], dx
+    ; Record (mcb_seg=AX, total_paras=BX+1, state=1) in mcb_alloc_tab (16 * 5 bytes)
     mov si, mcb_alloc_tab
+    push cx
     mov cx, 16
 .fn_48_rec:
     cmp byte [cs:si + 4], 1
     jne .fn_48_rec_put
     add si, 5
     loop .fn_48_rec
-    jmp .fn_48_ok
+    pop cx
+    jmp .fn_48_hdr
 .fn_48_rec_put:
     mov [cs:si], ax
-    mov [cs:si + 2], bx
+    push ax
+    mov ax, bx
+    inc ax
+    mov [cs:si + 2], ax
+    pop ax
     mov byte [cs:si + 4], 1
-.fn_48_ok:
+    pop cx
+.fn_48_hdr:
+    ; Write MCB header at AX (mcb_seg), owner=cur_psp, size=BX
+    mov dx, bx
+    mov bl, 0x4D                ; 'M'
+    cmp [cs:mcb_next_seg], ax
+    mov cx, [cs:mcb_limit_seg]
+    cmp [cs:mcb_next_seg], cx
+    jb .fn_48_sig_ok
+    mov bl, 0x5A                ; 'Z'
+.fn_48_sig_ok:
+    mov cx, [cs:cur_psp]
+    call mcb_write_hdr
+    call mcb_sync_tail
+    inc ax                      ; AX = user_seg (mcb_seg + 1)
+    pop bx
     pop si
     pop dx
     pop cx
     call iret_clr_cf
     iret
 .fn_48_oom:
+    pop bx
     mov bx, [cs:mcb_limit_seg]
     sub bx, [cs:mcb_next_seg]
+    test bx, bx
+    jz .fn_48_oom_ret
+    dec bx                      ; reserve 1 para for MCB header
+.fn_48_oom_ret:
     mov ax, 0x0008              ; insufficient memory
     pop si
     pop dx
@@ -4478,12 +4577,21 @@ int21_handler:
     iret
 
 .fn_49:
-    ; Free memory block (mark freed + cascade tail rewind of mcb_next_seg)
+    ; Free memory block (mark freed + clear owner + cascade tail rewind of mcb_next_seg)
     push bx
     push cx
     push dx
     push si
     mov ax, es
+    test ax, ax
+    jz .fn_49_done
+    ; Clear owner field in MCB header if present
+    push es
+    dec ax
+    mov es, ax
+    mov word [es:0x01], 0x0000
+    pop es
+    ; AX = mcb_seg (= user_seg - 1)
     mov si, mcb_alloc_tab
     mov cx, 16
 .fn_49_find:
@@ -4516,6 +4624,7 @@ int21_handler:
 .fn_49_rnext:
     add si, 5
     loop .fn_49_rscan
+    call mcb_sync_tail
 .fn_49_done:
     pop si
     pop dx
@@ -4537,34 +4646,41 @@ int21_handler:
     je .fn_4a_psp
     cmp ax, PSP_SEG
     je .fn_4a_psp
-    ; Search active entries in mcb_alloc_tab (16 * 5 bytes)
+    ; Search active entries in mcb_alloc_tab (16 * 5 bytes; stored as mcb_seg = ES - 1)
+    mov dx, ax
+    dec dx                      ; DX = mcb_seg
     mov si, mcb_alloc_tab
     mov cx, 16
 .fn_4a_find:
     cmp byte [cs:si + 4], 1
     jne .fn_4a_fnext
-    cmp [cs:si], ax
+    cmp [cs:si], dx
     jne .fn_4a_fnext
-    ; Found live allocation: check if at tail (seg + old_paras == mcb_next_seg)
-    mov dx, [cs:si + 2]         ; DX = old_paras
+    ; Found live allocation: check if at tail (mcb_seg + total_paras == mcb_next_seg)
+    mov dx, [cs:si + 2]         ; DX = total_paras (header + user)
     push ax
+    mov ax, [cs:si]
     add ax, dx
     cmp ax, [cs:mcb_next_seg]
     pop ax
     je .fn_4a_tail
     ; Non-tail block: cannot grow past adjacent allocation
+    dec dx                      ; user paras = total_paras - 1
     cmp bx, dx
-    jbe .fn_4a_ok
+    jbe .fn_4a_hdr_upd
     mov bx, dx                  ; BX = max available (current size)
     jmp .fn_4a_err_oom
 .fn_4a_tail:
-    add ax, bx
+    add ax, bx                  ; AX = ES + new_user_paras = new mcb_next_seg
     jc .fn_4a_oom
     cmp ax, [cs:mcb_limit_seg]
     ja .fn_4a_oom
-    mov [cs:si + 2], bx
+    mov dx, bx
+    inc dx
+    mov [cs:si + 2], dx
     mov [cs:mcb_next_seg], ax
-    jmp .fn_4a_ok
+    call mcb_sync_tail
+    jmp .fn_4a_hdr_upd
 .fn_4a_fnext:
     add si, 5
     loop .fn_4a_find
@@ -4580,13 +4696,23 @@ int21_handler:
     cmp ax, [cs:mcb_limit_seg]
     ja .fn_4a_oom
     mov [cs:mcb_next_seg], ax
-    ; Update MCB header size word at (ES - 1):0003h if ES > 0
+    call mcb_sync_tail
+.fn_4a_hdr_upd:
+    ; Update MCB header at (ES - 1):0000h..0004h if ES > 0
     mov ax, es
     test ax, ax
     jz .fn_4a_ok
     push es
     dec ax
     mov es, ax
+    mov byte [es:0x00], 0x4D    ; 'M'
+    mov dx, es
+    inc dx
+    add dx, bx
+    cmp dx, [cs:mcb_limit_seg]
+    jb .fn_4a_sig_ok
+    mov byte [es:0x00], 0x5A    ; 'Z'
+.fn_4a_sig_ok:
     mov [es:0x03], bx
     pop es
 .fn_4a_ok:
@@ -9610,6 +9736,7 @@ try_exec_com:
     mov ax, [mcb_limit_seg]
 .com_mcb_ok:
     mov [mcb_next_seg], ax
+    call mcb_sync_psp_and_tail
     push es
     mov ax, [cur_base_psp]
     mov bx, ax
@@ -10022,6 +10149,7 @@ try_exec_exe:
     call calc_mz_mcb_next
     pop es
     mov [mcb_next_seg], ax
+    call mcb_sync_psp_and_tail
 
     ; Jump to (exe_cs:exe_ip) with DS=ES=PSP_SEG, SS:SP=(exe_ss:exe_sp)
     cli
@@ -12462,7 +12590,7 @@ dpb_b:
     db 0                        ; +18 access flag
     dw 0xFFFF, 0xFFFF           ; +19 next DPB
     times 4 db 0                ; +1D..+20 (total 33B)
-sysvars_mcb_ptr: dw PSP_SEG     ; [ES:BX - 2] = first MCB segment
+sysvars_mcb_ptr: dw PSP_SEG - 1 ; [ES:BX - 2] = first MCB segment
 sysvars_tbl:
     times 0x20 db 0             ; +0x00..+0x1F (DPB/SFT/CDS pointers reserved)
     db 2                        ; +0x20: number of block devices (A:/B:)

@@ -216,13 +216,13 @@ start:
     jc .fail_tab
     loop .tab_free
 
-    ; Confirm free memory returned to base_free + 0x0040
+    ; Confirm free memory returned to base_free + 0x0041 (0x0040 user + 1 MCB header para)
     mov ah, 0x48
     mov bx, 0xFFFF
     int 0x21
     jnc .fail_free
     mov ax, [base_free]
-    add ax, 0x0040
+    add ax, 0x0041
     cmp bx, ax
     jne .fail_leak
 
