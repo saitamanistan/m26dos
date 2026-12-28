@@ -1240,7 +1240,7 @@ int21_handler:
 .fn_02:
     push ax
     mov al, dl
-    call kbd_echo_al
+    call stdout_put_al
     pop ax
     mov al, dl
     iret
@@ -1401,7 +1401,7 @@ int21_handler:
     lodsb
     cmp al, '$'
     je .fn_09_done
-    call kbd_echo_al
+    call stdout_put_al
     jmp .fn_09_loop
 .fn_09_done:
     pop si
@@ -6236,6 +6236,33 @@ int21_exit_common:
     mov sp, 0x0FFE
     sti
     jmp shell_loop
+
+; stdout_put_al: outputs AL to redirected handle 1 (redir_hdl_1) if set, else console.
+stdout_put_al:
+    cmp word [cs:redir_hdl_1], 0xFFFF
+    jne .redir
+    call kbd_echo_al
+    ret
+.redir:
+    push ax
+    push bx
+    push cx
+    push dx
+    push ds
+    mov [cs:stdout_ch_buf], al
+    push cs
+    pop ds
+    mov dx, stdout_ch_buf
+    mov cx, 1
+    mov bx, [cs:redir_hdl_1]
+    mov ah, 0x40
+    int 0x21
+    pop ds
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
 
 ; Stack layout on entry to these tiny helpers: [ret][IP][CS][FLAGS]
 iret_set_cf:
@@ -11524,6 +11551,7 @@ net_machine_name: db "M26DOS         ", 0
 con_dev_info: db 0x83
 redir_hdl_1: dw 0xFFFF
 redir_hdl_2: dw 0xFFFF
+stdout_ch_buf: db 0
 indos_flag:  db 0
 lock_tab:    times (16 * 7) db 0 ; handle(2), off_lo(2), len_lo(2), used(1)
 cur_cp:     dw 932
