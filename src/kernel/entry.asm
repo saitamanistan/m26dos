@@ -7562,6 +7562,9 @@ do_dir:
     call print_crlf
 
     mov byte [lfn_active], 0
+    mov word [dir_file_cnt], 0
+    mov word [dir_total_lo], 0
+    mov word [dir_total_hi], 0
     xor bx, bx                  ; entry index
     push es
 .entry_loop:
@@ -7598,6 +7601,9 @@ do_dir:
     jnz .print_dir_tag
     mov ax, [es:bx + 28]        ; file size 32-bit DX:AX
     mov dx, [es:bx + 30]
+    inc word [dir_file_cnt]
+    add [dir_total_lo], ax
+    adc [dir_total_hi], dx
     call print_u32_dec
     jmp .after_size
 .print_dir_tag:
@@ -7641,6 +7647,32 @@ do_dir:
     pop bx
 .dir_done:
     pop es
+    ; Print file count & total bytes
+    mov ax, [dir_file_cnt]
+    xor dx, dx
+    call print_u32_dec
+    mov dx, msg_dir_files
+    mov ah, 0x09
+    int 0x21
+    mov ax, [dir_total_lo]
+    mov dx, [dir_total_hi]
+    call print_u32_dec
+    mov dx, msg_dir_bytes
+    mov ah, 0x09
+    int 0x21
+    ; Print free bytes via INT 21h AH=36h (DL = cur_drive + 1)
+    mov dl, [cur_drive]
+    inc dl
+    mov ah, 0x36
+    int 0x21
+    cmp ax, 0xFFFF
+    je .dir_restore
+    mul cx                      ; AX = cluster_bytes (512..32768)
+    mul bx                      ; DX:AX = free_bytes (32-bit)
+    call print_u32_dec
+    mov dx, msg_dir_free
+    mov ah, 0x09
+    int 0x21
     jmp .dir_restore
 .dir_err:
     mov dx, msg_disk_err
@@ -11747,6 +11779,12 @@ msg_prompt:  db "A:\>", '$'
 msg_ver:     db "m26dos 0.1.0 (MS-DOS 3.30 compatible core)", 0x0D, 0x0A, '$'
 msg_dir_hdr: db "Directory of A:\", 0x0D, 0x0A, '$'
 msg_dir_hdr_np: db "Directory of ", '$'
+msg_dir_files:  db " file(s) ", '$'
+msg_dir_bytes:  db " bytes", 0x0D, 0x0A, '$'
+msg_dir_free:   db " bytes free", 0x0D, 0x0A, '$'
+dir_file_cnt:   dw 0
+dir_total_lo:   dw 0
+dir_total_hi:   dw 0
 msg_dir_tag: db "<DIR>", '$'
 msg_inv_dir: db "Invalid directory", 0x0D, 0x0A, '$'
 msg_bad_drive: db "Invalid drive specification", 0x0D, 0x0A, '$'
