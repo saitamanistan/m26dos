@@ -4841,13 +4841,28 @@ int21_handler:
 
 .fn_4b_loaded:
     call restore_path_drive
-    ; Save parent stack pointer + parent MCB/PSP
+    ; Save parent stack pointer + parent MCB/PSP/redirection/alloc table
     mov [exec_parent_ss], ss
     mov [exec_parent_sp], sp
     mov ax, [cur_psp]
     mov [exec_parent_psp], ax
     mov ax, [mcb_next_seg]
     mov [exec_parent_mcb], ax
+    mov ax, [redir_hdl_1]
+    mov [exec_parent_redir1], ax
+    mov ax, [redir_hdl_2]
+    mov [exec_parent_redir2], ax
+    push cs
+    pop es
+    mov si, mcb_alloc_tab
+    mov di, exec_parent_mcb_tab
+    mov cx, 16 * 5
+    cld
+    rep movsb
+    mov di, mcb_alloc_tab
+    mov cx, 16 * 5
+    xor al, al
+    rep stosb
 
     ; Write MCB header at child_psp - 1
     mov bx, [exec_child_psp]
@@ -4938,6 +4953,17 @@ int21_handler:
     mov [cur_psp], ax
     mov ax, [exec_parent_mcb]
     mov [mcb_next_seg], ax
+    mov ax, [exec_parent_redir1]
+    mov [redir_hdl_1], ax
+    mov ax, [exec_parent_redir2]
+    mov [redir_hdl_2], ax
+    push cs
+    pop es
+    mov si, exec_parent_mcb_tab
+    mov di, mcb_alloc_tab
+    mov cx, 16 * 5
+    cld
+    rep movsb
     mov word [cs:last_err_ax], 0x000B
     mov ax, 0x000B              ; invalid format / truncated EXE
     jmp .fn_4b_err
@@ -6333,6 +6359,19 @@ int21_exit_common:
     mov [cs:cur_psp], ax
     mov ax, [cs:exec_parent_mcb]
     mov [cs:mcb_next_seg], ax
+    mov ax, [cs:exec_parent_redir1]
+    mov [cs:redir_hdl_1], ax
+    mov ax, [cs:exec_parent_redir2]
+    mov [cs:redir_hdl_2], ax
+    push cs
+    pop ds
+    push cs
+    pop es
+    mov si, exec_parent_mcb_tab
+    mov di, mcb_alloc_tab
+    mov cx, 16 * 5
+    cld
+    rep movsb
     mov ss, [cs:exec_parent_ss]
     mov sp, [cs:exec_parent_sp]
     pop dx
@@ -9785,6 +9824,7 @@ try_exec_exe:
     mov ax, [mcb_limit_seg]
     mov [es:0x02], ax
     mov word [es:0x16], PSP_SEG
+    mov word [cur_psp], PSP_SEG
     call build_psp_env
     call copy_psp_cmdline
     pop es
@@ -12241,6 +12281,9 @@ exec_parent_psp: dw 0
 exec_parent_mcb: dw 0
 exec_parent_ss:  dw 0
 exec_parent_sp:  dw 0
+exec_parent_redir1: dw 0xFFFF
+exec_parent_redir2: dw 0xFFFF
+exec_parent_mcb_tab: times (16 * 5) db 0
 exec_cmd_off:    dw 0
 exec_cmd_seg:    dw 0
 last_rc:     db 0
