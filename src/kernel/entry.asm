@@ -4736,6 +4736,16 @@ int21_handler:
     mov [es:0x0002], ax
     mov ax, [cur_psp]
     mov [es:0x0016], ax
+    ; Copy INT 22h/23h/24h (0000:0088..0093) into child PSP[0Ah..15h]
+    push ds
+    xor ax, ax
+    mov ds, ax
+    mov si, 0x0088
+    mov di, 0x000A
+    mov cx, 6
+    cld
+    rep movsw
+    pop ds
     pop ax                      ; restore first_cluster
     add dx, 0x0010              ; load at child_psp + 0x10
     call load_chain_to_seg
@@ -6449,7 +6459,37 @@ int21_exit_common:
     mov byte [cs:sjis_lead], 0
     ; If launched via INT 21h AX=4B00h, return directly to parent process
     cmp byte [cs:exec_depth], 0
+    je .chk_4b01_term
+    jmp .from_4b00
+.chk_4b01_term:
+    ; If a child loaded via AX=4B01h (cur_psp != cur_base_psp) terminates,
+    ; jump to its PSP INT 22h terminate vector [cur_psp:0Ah..0Dh] when customized.
+    mov bx, [cs:cur_psp]
+    cmp bx, [cs:cur_base_psp]
     je .to_shell
+    mov es, bx
+    mov ax, [es:0x000C]         ; terminate seg
+    test ax, ax
+    jz .to_shell
+    mov cx, cs
+    cmp ax, cx                  ; default kernel int20_handler?
+    je .to_shell
+    mov dx, [es:0x000A]         ; terminate off
+    mov cx, [es:0x0016]         ; parent PSP
+    test cx, cx
+    jz .to_shell
+    cmp cx, bx
+    je .to_shell
+    cli
+    mov [cs:cur_psp], cx
+    mov [cs:mcb_next_seg], bx
+    mov [cs:exec_term_off], dx
+    mov [cs:exec_term_seg], ax
+    mov ds, cx
+    mov es, cx
+    sti
+    jmp far [cs:exec_term_off]
+.from_4b00:
     cli
     mov byte [cs:exec_depth], 0
     mov ax, [cs:exec_parent_psp]
@@ -12424,6 +12464,8 @@ exec_parent_redir1: dw 0xFFFF
 exec_parent_redir2: dw 0xFFFF
 exec_parent_dta_seg: dw PSP_SEG
 exec_parent_dta_off: dw 0x0080
+exec_term_off:   dw 0
+exec_term_seg:   dw 0
 exec_parent_mcb_tab: times (16 * 5) db 0
 exec_cmd_off:    dw 0
 exec_cmd_seg:    dw 0
