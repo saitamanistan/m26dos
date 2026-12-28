@@ -8132,7 +8132,7 @@ parse_sfn_name:
     test al, al
     jz .after
     cmp al, ' '
-    je .after
+    je .loop                    ; skip space-padded 8.3 names (e.g. "INCLUDE .ZIP")
     cmp al, '.'
     jne .not_dot
     mov ah, 1
@@ -11057,22 +11057,36 @@ init_hdd_bpb:
 .root_ok:
     mov word [cs:hdd_fat_cached_sec], 0xFFFF
     mov byte [cs:hdd_fat_sec_dirty], 0
-    ; Compute disk_max_cl from BPB total_sectors16 (or capped at 0xFFF0)
+    ; Compute disk_max_cl from BPB total_sectors16, or total_sectors32 ([es:0x20]) for >32 MiB FAT16
     mov ax, [es:0x13]           ; total_sectors16
+    xor dx, dx
     test ax, ax
+    jnz .have_tot
+    mov ax, [es:0x20]           ; total_sectors32 lo
+    mov dx, [es:0x22]           ; total_sectors32 hi
+    test ax, ax
+    jnz .have_tot
+    test dx, dx
     jnz .have_tot
     mov ax, 0xFFF0
 .have_tot:
     sub ax, [cs:disk_data_lba]
-    jbe .max_default
-    xor dx, dx
+    sbb dx, 0
+    jc .max_default
     xor ch, ch
     mov cl, [cs:disk_spc]
     test cx, cx
     jz .max_default
+    cmp dx, cx                  ; avoid #DE when quotient >= 65536
+    jae .max_cap
     div cx
+    cmp ax, 0xFFF0
+    jae .max_cap
     add ax, 2
     mov [cs:disk_max_cl], ax
+    jmp .max_done
+.max_cap:
+    mov word [cs:disk_max_cl], 0xFFF0
     jmp .max_done
 .max_default:
     mov word [cs:disk_max_cl], 4096
