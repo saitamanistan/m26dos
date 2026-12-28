@@ -1792,6 +1792,8 @@ int21_handler:
     jne .fn40_chk2
     cmp word [cs:redir_hdl_1], 0xFFFF
     je .fn40_con
+    cmp word [cs:redir_hdl_1], 0xFFFE
+    je .fn40_nul
     mov bx, [cs:redir_hdl_1]
     jmp .fn40_file
 .fn40_chk2:
@@ -1799,6 +1801,8 @@ int21_handler:
     jne .fn40_file
     cmp word [cs:redir_hdl_2], 0xFFFF
     je .fn40_con
+    cmp word [cs:redir_hdl_2], 0xFFFE
+    je .fn40_nul
     mov bx, [cs:redir_hdl_2]
 .fn40_file:
 
@@ -1828,6 +1832,8 @@ int21_handler:
     add si, ax
     cmp byte [si], 0
     je .fn40_bad
+    cmp byte [si], 2            ; NUL device: discard all bytes
+    je .fn40_nul_pop
 
     mov al, [si + 1]            ; handle drive (0=A:, 1=B:)
     call switch_to_hdl_drv
@@ -2136,6 +2142,21 @@ int21_handler:
     pop si
     pop cx
     pop ax
+    mov ax, cx
+    call iret_clr_cf
+    iret
+.fn40_nul_pop:
+    mov ax, cx
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
+.fn40_nul:
     mov ax, cx
     call iret_clr_cf
     iret
@@ -5501,7 +5522,13 @@ int21_handler:
     call iret_clr_cf
     iret
 .fn46_r1_set:
+    call is_hdl_bx_nul
+    jc .fn46_r1_nul
     mov [cs:redir_hdl_1], bx
+    call iret_clr_cf
+    iret
+.fn46_r1_nul:
+    mov word [cs:redir_hdl_1], 0xFFFE
     call iret_clr_cf
     iret
 .fn46_r2:
@@ -5511,7 +5538,13 @@ int21_handler:
     call iret_clr_cf
     iret
 .fn46_r2_set:
+    call is_hdl_bx_nul
+    jc .fn46_r2_nul
     mov [cs:redir_hdl_2], bx
+    call iret_clr_cf
+    iret
+.fn46_r2_nul:
+    mov word [cs:redir_hdl_2], 0xFFFE
     call iret_clr_cf
     iret
 .fn46_ftab_copy:
@@ -5663,6 +5696,8 @@ int21_handler:
     push cs
     pop ds
     mov si, sfn_raw_buf
+    call is_sfn_raw_nul
+    jnc .fn3d_open_nul
     call apply_path_drive
     jc .fn3c_baddrv
     call load_fat_and_root
@@ -5818,6 +5853,8 @@ int21_handler:
     push cs
     pop ds
     mov si, sfn_raw_buf
+    call is_sfn_raw_nul
+    jnc .fn3d_open_nul
     call apply_path_drive
     jc .fn3d_notfound_nr
     call load_fat_and_root
@@ -5871,6 +5908,45 @@ int21_handler:
     pop bx
     pop ax
     jmp .fn3d_finish_slot
+.fn3d_open_nul:
+    mov bx, ftab
+    mov cx, FTAB_SLOTS
+    xor si, si
+.fn3d_nul_slot:
+    cmp byte [bx], 0
+    je .fn3d_nul_got
+    add bx, 12
+    inc si
+    loop .fn3d_nul_slot
+    mov ax, 0x0004
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_set_cf
+    iret
+.fn3d_nul_got:
+    mov byte [bx], 2            ; NUL device slot
+    mov byte [bx + 1], 0
+    mov word [bx + 2], 0
+    mov word [bx + 4], 0
+    mov word [bx + 6], 0
+    mov word [bx + 8], 0
+    mov word [bx + 10], 0
+    mov ax, si
+    add ax, 5
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
+    iret
 .fn3d_badmode:
     mov word [cs:last_err_ax], 0x000C
     mov ax, 0x000C              ; invalid access code
@@ -5940,11 +6016,19 @@ int21_handler:
     add bx, ax
     cmp byte [bx], 0
     je .fn3e_bad
+    cmp byte [bx], 2            ; NUL device: just free slot
+    je .fn3e_nul
     mov byte [bx], 0
     mov al, [bx + 1]            ; handle drive (0=A:, 1=B:)
     call switch_to_hdl_drv
     call flush_dirty_meta
     call restore_hdl_drv
+    pop ds
+    pop bx
+    call iret_clr_cf
+    iret
+.fn3e_nul:
+    mov byte [bx], 0
     pop ds
     pop bx
     call iret_clr_cf
@@ -5985,6 +6069,8 @@ int21_handler:
     add si, ax
     cmp byte [si], 0
     je .fn3f_bad
+    cmp byte [si], 2            ; NUL device: immediate EOF (AX=0)
+    je .fn3f_nul
 
     mov al, [si + 1]            ; handle drive (0=A:, 1=B:)
     call switch_to_hdl_drv
@@ -6107,6 +6193,17 @@ int21_handler:
     pop cx
     pop bx
     call iret_set_cf
+    iret
+.fn3f_nul:
+    xor ax, ax
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    call iret_clr_cf
     iret
 
 .fn_4d:
@@ -6249,6 +6346,8 @@ stdout_put_al:
     call kbd_echo_al
     ret
 .redir:
+    cmp word [cs:redir_hdl_1], 0xFFFE
+    je .drop
     push ax
     push bx
     push cx
@@ -6265,6 +6364,83 @@ stdout_put_al:
     pop ds
     pop dx
     pop cx
+    pop bx
+    pop ax
+.drop:
+    ret
+
+; is_sfn_raw_nul: CS:sfn_raw_buf -> CF=0 if path refers to NUL device, CF=1 otherwise
+is_sfn_raw_nul:
+    push ax
+    push si
+    mov si, sfn_raw_buf
+    cmp byte [cs:si], 0
+    je .no
+    cmp byte [cs:si + 1], ':'
+    jne .skip_slash
+    add si, 2
+.skip_slash:
+    cmp byte [cs:si], '\'
+    je .adv
+    cmp byte [cs:si], '/'
+    jne .chk
+.adv:
+    inc si
+.chk:
+    mov al, [cs:si]
+    and al, 0xDF
+    cmp al, 'N'
+    jne .no
+    mov al, [cs:si + 1]
+    and al, 0xDF
+    cmp al, 'U'
+    jne .no
+    mov al, [cs:si + 2]
+    and al, 0xDF
+    cmp al, 'L'
+    jne .no
+    mov al, [cs:si + 3]
+    test al, al
+    jz .yes
+    cmp al, '.'
+    je .yes
+    cmp al, ' '
+    je .yes
+.no:
+    stc
+    pop si
+    pop ax
+    ret
+.yes:
+    clc
+    pop si
+    pop ax
+    ret
+
+; is_hdl_bx_nul: BX=handle (5..FTAB_MAX_HDL) -> CF=1 if slot type==2 (NUL), else CF=0
+is_hdl_bx_nul:
+    push ax
+    push bx
+    push si
+    cmp bx, 5
+    jb .no
+    cmp bx, FTAB_MAX_HDL
+    ja .no
+    sub bx, 5
+    mov al, 12
+    mul bl
+    mov si, ftab
+    add si, ax
+    cmp byte [cs:si], 2
+    jne .no
+    stc
+    pop si
+    pop bx
+    pop ax
+    ret
+.no:
+    clc
+    pop si
     pop bx
     pop ax
     ret
