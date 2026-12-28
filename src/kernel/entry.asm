@@ -11268,17 +11268,26 @@ read_tmp_line:
     je .loop
     cmp al, 0x0A
     je .end
+    cmp al, 0x1A
+    je .ctrl_z
     cmp bx, CMD_MAX - 1
     jae .loop
     mov [cmd_buf + bx], al
     inc bx
     jmp .loop
+.ctrl_z:
+    mov si, [cfg_total_len]
+    test bx, bx
+    jz .eof_pop
 .end:
     pop es
     mov [cfg_pos], si
     mov byte [cmd_buf + bx], 0
     clc
     ret
+.eof_pop:
+    pop es
+    mov [cfg_pos], si
 .eof:
     stc
     ret
