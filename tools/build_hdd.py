@@ -42,7 +42,7 @@ def main() -> int:
     ap.add_argument(
         "--size",
         default="20M",
-        help="HDD size passed to pc98-disk mkhd (default: 20M so FAT1 fits in 64KB)",
+        help="HDD size passed to pc98-disk mkhd (default: 20M so existing FAT16 512B/cluster tests stay green; pass --size 64M for larger images)",
     )
     ap.add_argument(
         "--pc98-disk",
