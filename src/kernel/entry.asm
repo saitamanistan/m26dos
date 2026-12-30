@@ -473,6 +473,57 @@ intdc_handler:
     je .get_tbl
     cmp cl, 0x0D
     je .set_tbl
+    cmp cl, 0x12
+    je .get_ext_flag
+    cmp cl, 0x13
+    je .get_drv_tbl
+    iret
+.get_ext_flag:
+    ; CL=12h: indicate INT DCh CL=13h extended drive-table query is supported
+    ; (setup_98.exe checks AX != 0; otherwise falls back to reading [0060:25D2]
+    ;  with DS=0x0060, which overflows memory with CX=65536 on HMA kernels).
+    mov ax, 0x0001
+    iret
+.get_drv_tbl:
+    ; CL=13h: fill PC-98 drive table at DS:DX (27-byte header + 2B/drive at +1Bh)
+    push ax
+    push cx
+    push di
+    push es
+    cld
+    push ds
+    pop es
+    mov di, dx
+    xor al, al
+    mov cx, 0x1B + 6            ; header (27B) + up to 3 drives (A:/B:/C:)
+    rep stosb
+    mov di, dx
+    add di, 0x1B
+    cmp byte [cs:disk_is_hdd], 1
+    jne .d13_fdd_boot
+    cmp byte [cs:hdd_drv_num], 0
+    jne .d13_fdd_boot
+    ; HDD1 boot: A:=0x80, B:=0x81 (if HDD2) else 0x90 (FDD0)
+    mov byte [es:di], 0x80
+    mov al, 0x90
+    cmp byte [cs:hdd2_present], 1
+    jne .d13_hdd_b
+    mov al, 0x81
+.d13_hdd_b:
+    mov [es:di + 2], al
+    jmp .d13_done
+.d13_fdd_boot:
+    mov al, [cs:boot_dev]
+    mov [es:di], al
+    mov byte [es:di + 2], 0x91
+    cmp byte [cs:disk_is_hdd], 1
+    jne .d13_done
+    mov byte [es:di + 4], 0x80
+.d13_done:
+    pop es
+    pop di
+    pop cx
+    pop ax
     iret
 .get_tbl:
     push ax
