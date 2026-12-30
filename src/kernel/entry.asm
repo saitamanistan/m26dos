@@ -11756,8 +11756,8 @@ init_hdd_bpb:
 .probe_hdd2:
     xor ax, ax
     mov ds, ax
-    mov bx, [0x05F2]            ; heads
-    mov si, [0x05F4]            ; spt
+    mov bx, [0x05E8]            ; IDE slave (unit 1) heads
+    mov si, [0x05EA]            ; IDE slave (unit 1) spt
     test bx, bx
     jz .hdd2_ret
     test si, si
