@@ -14,7 +14,7 @@ Core implementation of legacy FCB file operations under the MS-DOS 3.30 baseline
 |---|---|---|---|---|
 | `0Fh` | FCB Open | `DS:DX` = 37B FCB | Root dir match → sets `rec_size=128`, `file_size`, `date/time`, `AL=00h` | `AL=FFh` |
 | `10h` | FCB Close | `DS:DX` = FCB | `AL=00h` | — |
-| `11h`/`12h` | FCB FindFirst/FindNext | `DS:DX` = FCB | `AL=FFh` (`UNVERIFIED`: full wildcard search is a future extension) | — |
+| `11h`/`12h` | FCB FindFirst/FindNext | `DS:DX` = normal or extended (`FFh` prefix) FCB | Searches current directory of target drive for matching 11B wildcard pattern (`?`) and attribute mask (skipping `E5h`/LFN; `08h` volume-only or `(ent_attr & 16h) & ~mask == 0`). Writes 1-based drive + 32B raw directory entry to DTA (with 7B extended header if `FCB[0]==FFh`). Saves scan cursor in FCB reserved bytes (`+0x0C..+0x12` offset past optional 7B ext prefix) for `AH=12h`. Returns `AL=00h`. | `AL=FFh` |
 | `13h` | FCB Delete | `DS:DX` = FCB | Deletes root dir entry, frees chain, syncs, `AL=00h` | `AL=FFh` |
 | `16h` | FCB Create | `DS:DX` = FCB | Creates/truncates root dir entry, sets `rec_size=128`, `AL=00h` | `AL=FFh` |
 | `17h` | FCB Rename | `DS:DX` = FCB (`+01`→`+11`) | Replaces 11B SFN in root dir, syncs, `AL=00h` | `AL=FFh` |
