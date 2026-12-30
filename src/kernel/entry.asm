@@ -13138,6 +13138,7 @@ switch_to_hdl_drv:
     call flush_dirty_meta
 .no_flush:
     mov [cs:cur_drive], al
+    call sync_hdd_for_cur
     mov word [cs:tmp_cache_cl], 0
     mov byte [cs:hdl_drv_switched], 1
 .done:
@@ -13150,6 +13151,7 @@ restore_hdl_drv:
     push ax
     mov al, [cs:hdl_saved_drv]
     mov [cs:cur_drive], al
+    call sync_hdd_for_cur
     mov word [cs:tmp_cache_cl], 0
     mov byte [cs:hdl_drv_switched], 0
     pop ax
