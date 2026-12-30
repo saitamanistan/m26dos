@@ -8378,11 +8378,62 @@ do_cd:
     ret
 
 do_dir:
-    ; Save current drive and handle optional "A:" / "B:" and/or subdir path argument
+    ; Save current drive, parse /W and /P switches, and handle optional "A:" / "B:" and/or path
     mov byte [dir_filter_on], 0
+    mov byte [dir_wide_on], 0
+    mov byte [dir_pause_on], 0
+    mov byte [dir_col_cnt], 0
+    mov byte [dir_line_cnt], 1
     mov al, [cur_drive]
     mov [dir_saved_drv], al
+    ; Copy [arg_ptr] into dir_arg_buf while stripping /W and /P switches
+    push es
+    push cs
+    pop es
     mov si, [arg_ptr]
+    mov di, dir_arg_buf
+    mov cx, 63
+.dir_sw_loop:
+    mov al, [si]
+    test al, al
+    jz .dir_sw_done
+    cmp al, ' '
+    je .dir_sw_skip_sp
+    cmp al, '/'
+    jne .dir_sw_copy
+    mov ah, [si + 1]
+    cmp ah, 'a'
+    jb .dir_sw_uc
+    cmp ah, 'z'
+    ja .dir_sw_uc
+    sub ah, 32
+.dir_sw_uc:
+    cmp ah, 'W'
+    je .dir_sw_set_w
+    cmp ah, 'P'
+    je .dir_sw_set_p
+    jmp .dir_sw_copy
+.dir_sw_set_w:
+    mov byte [dir_wide_on], 1
+    add si, 2
+    jmp .dir_sw_loop
+.dir_sw_set_p:
+    mov byte [dir_pause_on], 1
+    add si, 2
+    jmp .dir_sw_loop
+.dir_sw_skip_sp:
+    inc si
+    jmp .dir_sw_loop
+.dir_sw_copy:
+    lodsb
+    stosb
+    dec cx
+    jz .dir_sw_done
+    jmp .dir_sw_loop
+.dir_sw_done:
+    mov byte [es:di], 0
+    pop es
+    mov si, dir_arg_buf
     cmp byte [si], 0
     je .dir_drv_ok
     cmp byte [si + 1], ':'
@@ -8564,6 +8615,8 @@ do_dir:
     pop cx
     jmp .reset_next_pop
 .dir_match_ok:
+    cmp byte [dir_wide_on], 0
+    jne .dir_wide_entry
 
     ; Save and print 11-byte 8.3 name
     push si
@@ -8607,10 +8660,84 @@ do_dir:
     call print_asciiz
 .no_lfn:
     call print_crlf
+    call .dir_maybe_pause
     mov byte [lfn_active], 0
     pop bx
     inc bx
     jmp .entry_loop
+
+.dir_wide_entry:
+    ; Wide format: 5 columns of 16 chars (dirs: "[NAME       ]   ", files: "NAME            ")
+    test byte [es:bx + 11], 0x10
+    jnz .dir_wide_is_dir
+    mov ax, [es:bx + 28]
+    mov dx, [es:bx + 30]
+    inc word [dir_file_cnt]
+    add [dir_total_lo], ax
+    adc [dir_total_hi], dx
+    push si
+    mov cx, 11
+.dw_fname:
+    mov al, [es:si]
+    call con_putc
+    inc si
+    loop .dw_fname
+    pop si
+    mov cx, 4
+.dw_fpad:
+    mov al, ' '
+    call con_putc
+    loop .dw_fpad
+    jmp .dir_wide_end
+.dir_wide_is_dir:
+    mov al, '['
+    call con_putc
+    push si
+    mov cx, 11
+.dw_dname:
+    mov al, [es:si]
+    call con_putc
+    inc si
+    loop .dw_dname
+    pop si
+    mov al, ']'
+    call con_putc
+    mov cx, 2
+.dw_dpad:
+    mov al, ' '
+    call con_putc
+    loop .dw_dpad
+.dir_wide_end:
+    inc byte [dir_col_cnt]
+    cmp byte [dir_col_cnt], 5
+    jb .dir_wide_nocr
+    mov byte [dir_col_cnt], 0
+    call print_crlf
+    call .dir_maybe_pause
+.dir_wide_nocr:
+    mov byte [lfn_active], 0
+    pop bx
+    inc bx
+    jmp .entry_loop
+
+.dir_maybe_pause:
+    cmp byte [dir_pause_on], 0
+    je .dmp_ret
+    inc byte [dir_line_cnt]
+    cmp byte [dir_line_cnt], 23
+    jb .dmp_ret
+    mov byte [dir_line_cnt], 0
+    push ax
+    push dx
+    mov dx, msg_dir_pause
+    mov ah, 0x09
+    int 0x21
+    call kbd_getc
+    call print_crlf
+    pop dx
+    pop ax
+.dmp_ret:
+    ret
 
 .handle_lfn_pop:
     call parse_lfn_entry_es_bx
@@ -8627,6 +8754,12 @@ do_dir:
     pop bx
 .dir_done:
     pop es
+    cmp byte [dir_wide_on], 0
+    je .dir_summary
+    cmp byte [dir_col_cnt], 0
+    je .dir_summary
+    call print_crlf
+.dir_summary:
     ; Print file count & total bytes
     mov ax, [dir_file_cnt]
     xor dx, dx
@@ -13914,6 +14047,7 @@ msg_dir_hdr_np: db "Directory of ", '$'
 msg_dir_files:  db " file(s) ", '$'
 msg_dir_bytes:  db " bytes", 0x0D, 0x0A, '$'
 msg_dir_free:   db " bytes free", 0x0D, 0x0A, '$'
+msg_dir_pause:  db "Press any key to continue . . .", '$'
 dir_file_cnt:   dw 0
 dir_total_lo:   dw 0
 dir_total_hi:   dw 0
@@ -15706,6 +15840,11 @@ cwd_paths:      times 192 db 0
 ff_dir_cl:      dw 0
 dir_scan_cl:    dw 0
 dir_filter_on:  db 0
+dir_wide_on:    db 0
+dir_pause_on:   db 0
+dir_col_cnt:    db 0
+dir_line_cnt:   db 0
+dir_arg_buf:    times 64 db 0
 dir_filter_sfn: times 11 db 0
 tmp_dir_cl:     dw 0
 tmp_dir_path:   times 64 db 0
