@@ -447,9 +447,13 @@ int25_26_common:
     retf
 
 intdc_handler:
-    ; PC-98 DOS INT DCh function/editing key table (SPEC-0029)
-    ; CL=0Ch: copy 386-byte fnkey_tbl -> DS:DX (get)
-    ; CL=0Dh: copy 386-byte DS:DX -> fnkey_tbl (set)
+    ; PC-98 DOS INT DCh function/editing key table (SPEC-0029, m26dos#89)
+    ; CL=0Ch: copy fnkey_tbl entry/table -> DS:DX (get)
+    ; CL=0Dh: copy DS:DX -> fnkey_tbl entry/table (set)
+    ;   AX=0000h: full 386-byte table
+    ;   AX=0001h..0014h (1..20): F1..F10 / Shift+F1..F10 (16 bytes each)
+    ;   AX=0015h..001Fh (21..31): editing/arrow keys E0..E10 (6 bytes each)
+    ;   AX>001Fh: safe no-op
     cmp cl, 0x0C
     je .get_tbl
     cmp cl, 0x0D
@@ -457,11 +461,14 @@ intdc_handler:
     iret
 .get_tbl:
     push ax
+    push bx
     push cx
     push si
     push di
     push ds
     push es
+    call .dc_fnkey_range
+    jc .get_done
     cld
     push ds
     pop es
@@ -469,36 +476,76 @@ intdc_handler:
     push cs
     pop ds
     mov si, fnkey_tbl
-    mov cx, 193                 ; 386 / 2 words
+    add si, bx
     rep movsw
+.get_done:
     pop es
     pop ds
     pop di
     pop si
     pop cx
+    pop bx
     pop ax
     iret
 .set_tbl:
     push ax
+    push bx
     push cx
     push si
     push di
     push ds
     push es
+    call .dc_fnkey_range
+    jc .set_done
     cld
     mov si, dx
     push cs
     pop es
     mov di, fnkey_tbl
-    mov cx, 193                 ; 386 / 2 words
+    add di, bx
     rep movsw
+.set_done:
     pop es
     pop ds
     pop di
     pop si
     pop cx
+    pop bx
     pop ax
     iret
+; Input: AX = key selector (0=all, 1..20=F1..Shift+F10, 21..31=E0..E10)
+; Output: CF=0, BX=byte offset in fnkey_tbl, CX=word count; or CF=1 if out of range
+.dc_fnkey_range:
+    test ax, ax
+    jnz .dc_single
+    xor bx, bx
+    mov cx, 193                 ; 386 / 2 words
+    clc
+    ret
+.dc_single:
+    cmp ax, 20
+    ja .dc_edit
+    dec ax                      ; 0..19
+    mov bx, ax
+    mov cl, 4
+    shl bx, cl                  ; offset = (AX-1) * 16
+    mov cx, 8                   ; 16 / 2 words
+    clc
+    ret
+.dc_edit:
+    cmp ax, 31
+    ja .dc_oob
+    sub ax, 21                  ; 0..10
+    mov bl, 6
+    mul bl                      ; AX = (AX-21) * 6
+    add ax, 320
+    mov bx, ax
+    mov cx, 3                   ; 6 / 2 words
+    clc
+    ret
+.dc_oob:
+    stc
+    ret
 
 int29_handler:
     push ax

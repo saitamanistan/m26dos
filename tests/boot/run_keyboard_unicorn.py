@@ -48,6 +48,9 @@ def build_kbdchk_com() -> bytes:
       [0x020B]: default DOWN (3Dh) -> 0x0A
       [0x020C..020D]: custom F1 (FE+5 label+7Fh,21h) -> 0x7F, 0x21
       [0x020E..020F]: custom ROLL UP (7Fh,30h) -> 0x7F, 0x30
+      [0x0220]: single-key AX=1 CL=0Dh F1 (FE+5 label+'L') -> 0x4C
+      [0x0221]: DOWN (3Dh) preserved after AX=1 CL=0Dh -> 0x0A
+      [0x0222]: single-key AX=28 (1Ch) CL=0Ch DOWN[0] -> 0x0A
     """
     c = bytes([
         # AH=0Bh empty -> [0200]
@@ -75,7 +78,8 @@ def build_kbdchk_com() -> bytes:
         # Default extended keys via AH=07h: UP (3Ah) -> [020A], DOWN (3Dh) -> [020B]
         0xB4, 0x07, 0xCD, 0x21, 0xA2, 0x0A, 0x02,
         0xB4, 0x07, 0xCD, 0x21, 0xA2, 0x0B, 0x02,
-        # INT DCh CL=0Ch: get 386B table into 0x0300
+        # INT DCh CL=0Ch, AX=0: get 386B table into 0x0300
+        0xB8, 0x00, 0x00,
         0xB1, 0x0C, 0xBA, 0x00, 0x03, 0xCD, 0xDC,
         # Patch F1 (0x0300): FE "HELP " 7F 21 00
         0xC6, 0x06, 0x00, 0x03, 0xFE,
@@ -86,13 +90,27 @@ def build_kbdchk_com() -> bytes:
         0xC6, 0x06, 0x40, 0x04, 0x7F,
         0xC6, 0x06, 0x41, 0x04, 0x30,
         0xC6, 0x06, 0x42, 0x04, 0x00,
-        # INT DCh CL=0Dh: set 386B table from 0x0300
+        # INT DCh CL=0Dh, AX=0: set 386B table from 0x0300
+        0xB8, 0x00, 0x00,
         0xB1, 0x0D, 0xBA, 0x00, 0x03, 0xCD, 0xDC,
         # Read F1 (2 bytes) -> [020C..020D], ROLL UP (2 bytes) -> [020E..020F]
         0xB4, 0x07, 0xCD, 0x21, 0xA2, 0x0C, 0x02,
         0xB4, 0x07, 0xCD, 0x21, 0xA2, 0x0D, 0x02,
         0xB4, 0x07, 0xCD, 0x21, 0xA2, 0x0E, 0x02,
         0xB4, 0x07, 0xCD, 0x21, 0xA2, 0x0F, 0x02,
+        # Single-key test (m26dos#89): AX=1, CL=0Dh with 16B F1 entry followed by zeros
+        0xC6, 0x06, 0x00, 0x05, 0xFE,
+        0xC6, 0x06, 0x06, 0x05, 0x4C,  # 'L'
+        0xC6, 0x06, 0x07, 0x05, 0x00,
+        0xB8, 0x01, 0x00,              # AX = 1 (F1 only)
+        0xB1, 0x0D, 0xBA, 0x00, 0x05, 0xCD, 0xDC,
+        # Read F1 -> [0220] (expect 'L'=0x4C), DOWN -> [0221] (expect 0x0A, not zeroed!)
+        0xB4, 0x07, 0xCD, 0x21, 0xA2, 0x20, 0x02,
+        0xB4, 0x07, 0xCD, 0x21, 0xA2, 0x21, 0x02,
+        # Single-key get: AX=28 (1Ch = DOWN), CL=0Ch -> 0x0520, save [0520] -> [0222]
+        0xB8, 0x1C, 0x00,
+        0xB1, 0x0C, 0xBA, 0x20, 0x05, 0xCD, 0xDC,
+        0xA0, 0x20, 0x05, 0xA2, 0x22, 0x02,
         # Magic 0xD00D + exit
         0xC7, 0x06, 0x08, 0x02, 0x0D, 0xD0,
         0xB8, 0x00, 0x4C, 0xCD, 0x21,
@@ -228,6 +246,9 @@ def main():
         run_slice(machine, bios_harness, 400_000)
         send_scancode(machine, bios_harness, 0x62)  # F1
         send_scancode(machine, bios_harness, 0x36)  # ROLL UP
+        run_slice(machine, bios_harness, 400_000)
+        send_scancode(machine, bios_harness, 0x62)  # F1 (after AX=1 set)
+        send_scancode(machine, bios_harness, 0x3D)  # DOWN (must stay 0x0A)
         text, _, ok = run_until(
             machine,
             bios_harness,
@@ -237,6 +258,8 @@ def main():
         assert ok, "KBDCHK did not return to prompt"
 
         raw = machine.uc.mem_read(0x00800 + 0x0200, 16)
+        raw2 = machine.uc.mem_read(0x00800 + 0x0220, 3)
+        f1_single, dn_after_f1, dn_get = raw2[0], raw2[1], raw2[2]
         st0b, zf06, c07, c01, act, b0, b1, b2, magic, up, dn, f1a, f1b, rua, rub = struct.unpack(
             "<BBBBBBBBHBBBBBB", raw
         )
@@ -252,6 +275,9 @@ def main():
             ("dc_default_dn_0Ah", dn == 0x0A, f"{dn:#04x}"),
             ("dc_custom_f1_7F21", (f1a, f1b) == (0x7F, 0x21), f"{f1a:#04x},{f1b:#04x}"),
             ("dc_custom_rollup_7F30", (rua, rub) == (0x7F, 0x30), f"{rua:#04x},{rub:#04x}"),
+            ("dc_single_f1_4C", f1_single == 0x4C, f"{f1_single:#04x}"),
+            ("dc_single_dn_preserved_0A", dn_after_f1 == 0x0A, f"{dn_after_f1:#04x}"),
+            ("dc_single_get_dn_0A", dn_get == 0x0A, f"{dn_get:#04x}"),
         ]
         failed = [c for c in checks if not c[1]]
         for name, ok_c, val in checks:
