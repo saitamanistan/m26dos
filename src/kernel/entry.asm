@@ -236,8 +236,249 @@ int28_handler:
     iret
 
 int33_handler:
-    ; Default mouse interrupt stub (SPEC-0051): returns safely (AX=0000h -> no mouse)
+    ; Built-in PC-98 bus mouse INT 33h driver (ports 7FD9h/7FDDh/7FDFh, m26dos#96)
+    cmp ax, 0x0000
+    je .m_reset
+    cmp ax, 0x0021
+    je .m_reset
+    cmp ax, 0x0001
+    je .m_show
+    cmp ax, 0x0002
+    je .m_hide
+    cmp ax, 0x0003
+    je .m_status
+    cmp ax, 0x0004
+    je .m_setpos
+    cmp ax, 0x0005
+    je .m_btn_info
+    cmp ax, 0x0006
+    je .m_btn_info
+    cmp ax, 0x0007
+    je .m_set_xrange
+    cmp ax, 0x0008
+    je .m_set_yrange
+    cmp ax, 0x000B
+    je .m_motion
+    cmp ax, 0x000F
+    je .m_iret
+    cmp ax, 0x000C
+    je .m_iret
+    cmp ax, 0x0014
+    je .m_iret
+    cmp ax, 0x0015
+    je .m_state_sz
     iret
+
+.m_reset:
+    push dx
+    mov dx, 0x7FDF
+    mov al, 0x93                ; PC-98 bus mouse 8255 mode: A/B/CL input, CH output
+    out dx, al
+    mov dx, 0x7FDD
+    mov al, 0x10                ; release latch, mask IRQ
+    out dx, al
+    pop dx
+    mov word [cs:ms_x], 320
+    mov word [cs:ms_y], 200
+    mov word [cs:ms_min_x], 0
+    mov word [cs:ms_max_x], 639
+    mov word [cs:ms_min_y], 0
+    mov word [cs:ms_max_y], 399
+    mov word [cs:ms_dx], 0
+    mov word [cs:ms_dy], 0
+    mov word [cs:ms_btn], 0
+    mov word [cs:ms_vis], 0
+    mov ax, 0xFFFF              ; mouse driver installed
+    mov bx, 2                   ; 2-button mouse
+    iret
+
+.m_show:
+    mov word [cs:ms_vis], 1
+    iret
+
+.m_hide:
+    mov word [cs:ms_vis], 0
+    iret
+
+.m_status:
+    call mouse_poll_hw
+    mov bx, [cs:ms_btn]
+    mov cx, [cs:ms_x]
+    mov dx, [cs:ms_y]
+    iret
+
+.m_setpos:
+    mov [cs:ms_x], cx
+    mov [cs:ms_y], dx
+    call mouse_clamp
+    iret
+
+.m_btn_info:
+    call mouse_poll_hw
+    mov ax, [cs:ms_btn]
+    xor bx, bx
+    mov cx, [cs:ms_x]
+    mov dx, [cs:ms_y]
+    iret
+
+.m_set_xrange:
+    cmp cx, dx
+    jle .mx_ok
+    xchg cx, dx
+.mx_ok:
+    mov [cs:ms_min_x], cx
+    mov [cs:ms_max_x], dx
+    call mouse_clamp
+    iret
+
+.m_set_yrange:
+    cmp cx, dx
+    jle .my_ok
+    xchg cx, dx
+.my_ok:
+    mov [cs:ms_min_y], cx
+    mov [cs:ms_max_y], dx
+    call mouse_clamp
+    iret
+
+.m_motion:
+    call mouse_poll_hw
+    mov cx, [cs:ms_dx]
+    mov dx, [cs:ms_dy]
+    mov word [cs:ms_dx], 0
+    mov word [cs:ms_dy], 0
+    iret
+
+.m_state_sz:
+    xor bx, bx
+    iret
+
+.m_iret:
+    iret
+
+; Poll PC-98 bus mouse hardware (7FD9h/7FDDh/7FDFh) and update ms_x/ms_y/ms_btn/ms_dx/ms_dy
+mouse_poll_hw:
+    push ax
+    push bx
+    push cx
+    push dx
+
+    ; Ensure 8255 mode is initialized (port A input)
+    mov dx, 0x7FDF
+    mov al, 0x93
+    out dx, al
+
+    ; Latch counters (HC=1, SXY=0, SHL=0) and read X low + buttons
+    mov dx, 0x7FDD
+    mov al, 0x90
+    out dx, al
+    mov dx, 0x7FD9
+    in al, dx
+    mov bl, al
+    and bl, 0x0F                ; X lo
+    ; Active-low buttons in high nibble: bit 7 = Left, bit 5 = Right
+    xor cx, cx
+    test al, 0x80
+    jnz .no_l
+    or cx, 1
+.no_l:
+    test al, 0x20
+    jnz .no_r
+    or cx, 2
+.no_r:
+    mov [cs:ms_btn], cx
+
+    ; X hi (SHL=1)
+    mov dx, 0x7FDD
+    mov al, 0xB0
+    out dx, al
+    mov dx, 0x7FD9
+    in al, dx
+    and al, 0x0F
+    shl al, 1
+    shl al, 1
+    shl al, 1
+    shl al, 1
+    or bl, al                   ; BL = signed 8-bit dX
+
+    ; Y lo (SXY=1, SHL=0)
+    mov dx, 0x7FDD
+    mov al, 0xD0
+    out dx, al
+    mov dx, 0x7FD9
+    in al, dx
+    mov bh, al
+    and bh, 0x0F
+
+    ; Y hi (SXY=1, SHL=1)
+    mov dx, 0x7FDD
+    mov al, 0xF0
+    out dx, al
+    mov dx, 0x7FD9
+    in al, dx
+    and al, 0x0F
+    shl al, 1
+    shl al, 1
+    shl al, 1
+    shl al, 1
+    or bh, al                   ; BH = signed 8-bit dY
+
+    ; Release latch (HC=0) so hardware clears delta counters
+    mov dx, 0x7FDD
+    mov al, 0x10
+    out dx, al
+
+    mov al, bl
+    cbw
+    add [cs:ms_dx], ax
+    add [cs:ms_x], ax
+    mov al, bh
+    cbw
+    add [cs:ms_dy], ax
+    add [cs:ms_y], ax
+    call mouse_clamp
+
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+mouse_clamp:
+    push ax
+    mov ax, [cs:ms_x]
+    cmp ax, [cs:ms_min_x]
+    jge .mc_xhi
+    mov ax, [cs:ms_min_x]
+.mc_xhi:
+    cmp ax, [cs:ms_max_x]
+    jle .mc_xst
+    mov ax, [cs:ms_max_x]
+.mc_xst:
+    mov [cs:ms_x], ax
+    mov ax, [cs:ms_y]
+    cmp ax, [cs:ms_min_y]
+    jge .mc_yhi
+    mov ax, [cs:ms_min_y]
+.mc_yhi:
+    cmp ax, [cs:ms_max_y]
+    jle .mc_yst
+    mov ax, [cs:ms_max_y]
+.mc_yst:
+    mov [cs:ms_y], ax
+    pop ax
+    ret
+
+ms_x:       dw 320
+ms_y:       dw 200
+ms_min_x:   dw 0
+ms_max_x:   dw 639
+ms_min_y:   dw 0
+ms_max_y:   dw 399
+ms_dx:      dw 0
+ms_dy:      dw 0
+ms_btn:     dw 0
+ms_vis:     dw 0
 
 ; Write 16-byte MCB header at AX:0000: BL=sig ('M'/'Z'), CX=owner, DX=size (paras)
 mcb_write_hdr:
