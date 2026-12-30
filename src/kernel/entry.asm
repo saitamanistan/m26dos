@@ -56,10 +56,25 @@ kernel_body:
     jnz .mcb_lim_ok
     mov word [mcb_limit_seg], 0x9000
 .mcb_lim_ok:
+    ; Initialize DOS sentinel 'M' MCB at PSP_SEG - 2 (SPEC-0041: [SYSVARS-2] -> 007Eh)
+    ; so MCB chain walks work even when launched via COMMAND.COM / .COM (not just try_exec_exe).
+    mov ax, PSP_SEG - 2
+    mov bl, 0x4D                ; 'M'
+    mov cx, 0x0008              ; owner = DOS system
+    xor dx, dx                  ; size = 0 -> next MCB is PSP_SEG - 1
+    call mcb_write_hdr
 
     ; Install IVT handlers pointing directly at relocated CS
     xor ax, ax
     mov es, ax
+    ; Clear stale boot-time relocator bytes in PC-98 IO.SYS CON work area (0000:0700..07DF)
+    ; and populate default row/attribute fields (SPEC-0006 §4; fixes FILMTN 0xC7 yellow attrs).
+    mov di, 0x0700
+    mov cx, 0x00E0 / 2
+    rep stosw
+    mov byte [es:0x0712], SCREEN_ROWS - 1
+    mov byte [es:0x0714], ATTR_WHITE
+    mov byte [es:0x071D], ATTR_WHITE
     mov word [es:0x20 * 4], int20_handler
     mov [es:0x20 * 4 + 2], cs
     mov word [es:0x21 * 4], int21_handler
@@ -447,9 +462,13 @@ int25_26_common:
     retf
 
 intdc_handler:
-    ; PC-98 DOS INT DCh function/editing key table (SPEC-0029)
-    ; CL=0Ch: copy 386-byte fnkey_tbl -> DS:DX (get)
-    ; CL=0Dh: copy 386-byte DS:DX -> fnkey_tbl (set)
+    ; PC-98 DOS INT DCh function/editing key table (SPEC-0029, m26dos#89)
+    ; CL=0Ch: copy fnkey_tbl entry/table -> DS:DX (get)
+    ; CL=0Dh: copy DS:DX -> fnkey_tbl entry/table (set)
+    ;   AX=0000h: full 386-byte table
+    ;   AX=0001h..0014h (1..20): F1..F10 / Shift+F1..F10 (16 bytes each)
+    ;   AX=0015h..001Fh (21..31): editing/arrow keys E0..E10 (6 bytes each)
+    ;   AX>001Fh: safe no-op
     cmp cl, 0x0C
     je .get_tbl
     cmp cl, 0x0D
@@ -457,11 +476,14 @@ intdc_handler:
     iret
 .get_tbl:
     push ax
+    push bx
     push cx
     push si
     push di
     push ds
     push es
+    call .dc_fnkey_range
+    jc .get_done
     cld
     push ds
     pop es
@@ -469,36 +491,76 @@ intdc_handler:
     push cs
     pop ds
     mov si, fnkey_tbl
-    mov cx, 193                 ; 386 / 2 words
+    add si, bx
     rep movsw
+.get_done:
     pop es
     pop ds
     pop di
     pop si
     pop cx
+    pop bx
     pop ax
     iret
 .set_tbl:
     push ax
+    push bx
     push cx
     push si
     push di
     push ds
     push es
+    call .dc_fnkey_range
+    jc .set_done
     cld
     mov si, dx
     push cs
     pop es
     mov di, fnkey_tbl
-    mov cx, 193                 ; 386 / 2 words
+    add di, bx
     rep movsw
+.set_done:
     pop es
     pop ds
     pop di
     pop si
     pop cx
+    pop bx
     pop ax
     iret
+; Input: AX = key selector (0=all, 1..20=F1..Shift+F10, 21..31=E0..E10)
+; Output: CF=0, BX=byte offset in fnkey_tbl, CX=word count; or CF=1 if out of range
+.dc_fnkey_range:
+    test ax, ax
+    jnz .dc_single
+    xor bx, bx
+    mov cx, 193                 ; 386 / 2 words
+    clc
+    ret
+.dc_single:
+    cmp ax, 20
+    ja .dc_edit
+    dec ax                      ; 0..19
+    mov bx, ax
+    mov cl, 4
+    shl bx, cl                  ; offset = (AX-1) * 16
+    mov cx, 8                   ; 16 / 2 words
+    clc
+    ret
+.dc_edit:
+    cmp ax, 31
+    ja .dc_oob
+    sub ax, 21                  ; 0..10
+    mov bl, 6
+    mul bl                      ; AX = (AX-21) * 6
+    add ax, 320
+    mov bx, ax
+    mov cx, 3                   ; 6 / 2 words
+    clc
+    ret
+.dc_oob:
+    stc
+    ret
 
 int29_handler:
     push ax
@@ -2970,8 +3032,22 @@ int21_handler:
     iret
 
 .fn_11_12:
-    ; FCB FindFirst/FindNext (minimal: not found)
-    mov al, 0xFF
+    ; FCB FindFirst (AH=11h) / FindNext (AH=12h), normal + extended FFh (SPEC-0052)
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    call fcb_find_impl
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
     iret
 
 .fn_fcb_eof:
@@ -5281,19 +5357,24 @@ int21_handler:
     jmp .fn_4b_err
 .fn_4b_mz_ok:
     ; Relocate MZ .EXE loaded at child_psp+0x10:0000 (ES = child_psp+0x10)
+    ; and strip the MZ header so load_module:0000 sits at child_psp+0x10:0000 (child_psp:0100).
     mov cx, [es:0x06]           ; e_crlc
     mov ax, [es:0x08]           ; e_cparhdr
-    mov dx, es
-    add dx, ax                  ; DX = image_seg
+    push ax                     ; save e_cparhdr for header-strip shift
+    push word [es:0x04]         ; save e_cp for header-strip shift
+    push bx                     ; save child_psp
+    mov bx, es                  ; BX = final image_seg (child_psp + 0x10)
+    mov dx, bx
+    add dx, ax                  ; DX = raw_image_seg (child_psp + 0x10 + e_cparhdr)
     mov ax, [es:0x0E]
-    add ax, dx
+    add ax, bx
     mov [exe_ss], ax
     mov ax, [es:0x10]
     mov [exe_sp], ax
     mov ax, [es:0x14]
     mov [exe_ip], ax
     mov ax, [es:0x16]
-    add ax, dx
+    add ax, bx
     mov [exe_cs], ax
     mov si, [es:0x18]           ; e_lfarlc
     push ds
@@ -5303,13 +5384,24 @@ int21_handler:
     mov di, [es:si]
     mov ax, [es:si + 2]
     add si, 4
-    add ax, dx
+    add ax, dx                  ; patch inside raw_image_seg while header is present
     mov ds, ax
-    add [di], dx
+    add [di], bx                ; relocate relative to final image_seg
     loop .fn_4b_mz_rel
 .fn_4b_mz_rel_done:
     pop ds
-    call calc_mz_mcb_next
+    call calc_mz_mcb_next       ; reads e_minalloc from ES:0x0A before header strip
+    pop bx                      ; restore child_psp
+    pop cx                      ; e_cp
+    pop dx                      ; e_cparhdr
+    push ax                     ; save mcb_next_seg
+    mov ax, cx                  ; AX = e_cp
+    mov cx, dx                  ; CX = e_cparhdr
+    push bx
+    mov bx, es                  ; BX = final image_seg (child_psp + 0x10)
+    call strip_mz_header
+    pop bx                      ; restore child_psp
+    pop ax                      ; restore mcb_next_seg
     pop es
     mov [mcb_next_seg], ax
     cli
@@ -7167,6 +7259,10 @@ con_putc:
     cmp al, '['
     jne .esc_chk_eq
     mov byte [esc_state], 2
+    mov byte [esc_csi_priv], 0
+    mov byte [esc_csi_p1], 0
+    mov byte [esc_csi_p2], 0
+    mov byte [esc_csi_idx], 0
     jmp .done_no_sync
 .esc_chk_eq:
     cmp al, '='
@@ -7177,11 +7273,109 @@ con_putc:
     mov byte [esc_state], 0
     jmp .done_no_sync
 .esc_csi:
+    cmp al, ';'
+    je .csi_semi
+    cmp al, '>'
+    je .csi_priv
+    cmp al, '?'
+    je .csi_priv
+    cmp al, '0'
+    jb .csi_chk_final
+    cmp al, '9'
+    jbe .csi_digit
+.csi_chk_final:
     cmp al, 0x40
     jb .done_no_sync
     cmp al, 0x7E
     ja .done_no_sync
     mov byte [esc_state], 0
+    cmp byte [esc_csi_priv], 0
+    jne .done_no_sync
+    cmp al, 'H'
+    je .csi_cup
+    cmp al, 'f'
+    je .csi_cup
+    cmp al, 'n'
+    je .csi_dsr
+    jmp .done_no_sync
+.csi_semi:
+    inc byte [esc_csi_idx]
+    jmp .done_no_sync
+.csi_priv:
+    mov [esc_csi_priv], al
+    jmp .done_no_sync
+.csi_digit:
+    sub al, '0'
+    mov bl, [esc_csi_idx]
+    cmp bl, 2
+    jae .done_no_sync
+    xor bh, bh
+    mov dl, al
+    mov al, [esc_csi_p1 + bx]
+    mov ah, 10
+    mul ah
+    add al, dl
+    adc ah, 0
+    test ah, ah
+    jz .csi_digit_store
+    mov al, 255
+.csi_digit_store:
+    mov [esc_csi_p1 + bx], al
+    jmp .done_no_sync
+.csi_cup:
+    mov al, [esc_csi_p1]
+    test al, al
+    jz .csi_cup_r1
+    dec al
+    jmp .csi_cup_r_clamp
+.csi_cup_r1:
+    xor al, al
+.csi_cup_r_clamp:
+    cmp al, SCREEN_ROWS
+    jb .csi_cup_r_ok
+    mov al, SCREEN_ROWS - 1
+.csi_cup_r_ok:
+    mov [cur_row], al
+    mov al, [esc_csi_p2]
+    test al, al
+    jz .csi_cup_c1
+    dec al
+    jmp .csi_cup_c_clamp
+.csi_cup_c1:
+    xor al, al
+.csi_cup_c_clamp:
+    cmp al, SCREEN_COLS
+    jb .csi_cup_c_ok
+    mov al, SCREEN_COLS - 1
+.csi_cup_c_ok:
+    mov [cur_col], al
+    jmp .sync
+.csi_dsr:
+    cmp byte [esc_csi_p1], 6
+    jne .done_no_sync
+    mov byte [kbd_seq_buf + 0], 0x1B
+    mov byte [kbd_seq_buf + 1], '['
+    mov al, [cur_row]
+    inc al
+    xor ah, ah
+    mov bl, 10
+    div bl
+    add al, '0'
+    add ah, '0'
+    mov [kbd_seq_buf + 2], al
+    mov [kbd_seq_buf + 3], ah
+    mov byte [kbd_seq_buf + 4], ';'
+    mov al, [cur_col]
+    inc al
+    xor ah, ah
+    div bl
+    add al, '0'
+    add ah, '0'
+    mov [kbd_seq_buf + 5], al
+    mov [kbd_seq_buf + 6], ah
+    mov byte [kbd_seq_buf + 7], 'R'
+    mov byte [kbd_seq_pos], 0
+    mov byte [kbd_seq_len], 8
     jmp .done_no_sync
 .esc_pos_row:
     sub al, 0x20
@@ -10321,9 +10515,11 @@ try_exec_exe:
     stc
     ret
 .mz_valid:
-    ; Read header fields
+    ; Read header fields (ES = PSP_SEG + 0x10 = final image_seg)
     mov cx, [es:0x06]           ; e_crlc (reloc count)
     mov bx, [es:0x08]           ; e_cparhdr (header paragraphs)
+    push bx                     ; save e_cparhdr for header-strip shift
+    push word [es:0x04]         ; save e_cp for header-strip shift
     mov ax, [es:0x0E]           ; e_ss
     mov [exe_ss], ax
     mov ax, [es:0x10]           ; e_sp
@@ -10334,14 +10530,15 @@ try_exec_exe:
     mov [exe_cs], ax
     mov si, [es:0x18]           ; e_lfarlc (reloc table offset)
 
-    ; image_seg = (PSP_SEG + 0x10) + e_cparhdr
-    mov dx, PSP_SEG + 0x10
-    add dx, bx
-    mov [exe_img_seg], dx
-    add [exe_ss], dx
-    add [exe_cs], dx
+    ; final image_seg = PSP_SEG + 0x10; raw_image_seg = image_seg + e_cparhdr
+    mov ax, PSP_SEG + 0x10
+    mov [exe_img_seg], ax
+    add [exe_ss], ax
+    add [exe_cs], ax
+    mov dx, ax
+    add dx, bx                  ; DX = raw_image_seg
 
-    ; Apply relocation fixups: word [(image_seg + rel_seg):rel_off] += image_seg
+    ; Apply relocation fixups: word [(raw_image_seg + rel_seg):rel_off] += final image_seg
     push ds
     test cx, cx
     jz .reloc_done
@@ -10349,12 +10546,23 @@ try_exec_exe:
     mov di, [es:si]             ; rel_off
     mov ax, [es:si + 2]         ; rel_seg
     add si, 4
-    add ax, dx                  ; target segment = image_seg + rel_seg
+    add ax, dx                  ; target segment = raw_image_seg + rel_seg
     mov ds, ax
-    add [di], dx
+    mov ax, [cs:exe_img_seg]
+    add [di], ax
     loop .reloc_loop
 .reloc_done:
     pop ds
+
+    ; Compute bump allocator limit BEFORE stripping header (reads e_minalloc at ES:0x0A)
+    call calc_mz_mcb_next
+    mov [mcb_next_seg], ax
+
+    ; Strip MZ header so load_module:0000 sits at PSP_SEG+0x10:0000 (PSP_SEG:0100)
+    pop ax                      ; AX = e_cp
+    pop cx                      ; CX = e_cparhdr
+    mov bx, PSP_SEG + 0x10
+    call strip_mz_header
 
     ; Reset process state and write DOS sentinel 'M' MCB (PSP_SEG-2) + PSP 'Z' MCB (PSP_SEG-1)
     call reset_proc_state
@@ -10385,14 +10593,6 @@ try_exec_exe:
     call build_psp_env
     call copy_psp_cmdline
     pop es
-
-    ; Reset bump allocator above loaded EXE, e_minalloc, and initial stack (Issue #71)
-    push es
-    mov ax, PSP_SEG + 0x10
-    mov es, ax
-    call calc_mz_mcb_next
-    pop es
-    mov [mcb_next_seg], ax
     ; Keep PSP_SEG MCB as a single 'Z' block spanning PSP_SEG..mcb_limit_seg
     ; (standard MS-DOS contract: EXE owns all free conventional RAM until it calls AH=4Ah).
 
@@ -11240,6 +11440,57 @@ calc_mz_load_end:
     ret
 
 mz_load_end: dw 0xFFFF
+
+; strip_mz_header: Shift loaded MZ image down over its header (paragraph-by-paragraph, safe for >64 KB EXEs).
+; Input: AX = e_cp (512B pages), CX = e_cparhdr (header paragraphs), BX = final image_seg.
+; Preserves: AX, BX, CX, DX, SI, DI, DS, ES.
+strip_mz_header:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    test cx, cx
+    jz .smh_done
+    test ax, ax
+    jz .smh_done
+    shl ax, 1
+    shl ax, 1
+    shl ax, 1
+    shl ax, 1
+    shl ax, 1                   ; AX = e_cp * 32 paragraphs
+    sub ax, cx
+    jbe .smh_done
+    mov dx, bx                  ; DX = dst seg (image_seg)
+    add cx, bx                  ; CX = src seg (raw_image_seg)
+    mov bx, ax                  ; BX = remaining paragraphs
+    cld
+.smh_loop:
+    mov ds, cx
+    mov es, dx
+    xor si, si
+    xor di, di
+    push cx
+    mov cx, 8                   ; 8 words = 16 bytes (1 paragraph)
+    rep movsw
+    pop cx
+    inc cx
+    inc dx
+    dec bx
+    jnz .smh_loop
+.smh_done:
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
 
 ; calc_mz_mcb_next: ES = MZ load_base, CS:exec_seg/exe_ss/exe_sp/mcb_limit_seg set
 ; Returns AX = clamp(max(exec_seg, exec_seg + e_minalloc, exe_ss + ceil(exe_sp/16)), mcb_limit_seg)
@@ -13634,6 +13885,10 @@ ext_empty:   db 0
 sjis_lead:   db 0
 esc_state:   db 0
 esc_row:     db 0
+esc_csi_priv: db 0
+esc_csi_p1:  db 0
+esc_csi_p2:  db 0
+esc_csi_idx: db 0
 exe_ss:      dw 0
 exe_sp:      dw 0
 exe_ip:      dw 0
@@ -14840,6 +15095,212 @@ load_chain_to_seg:
     pop cx
     pop bx
     pop ax
+    ret
+
+; fcb_find_impl: AH=11h (FindFirst) / 12h (FindNext), DS:DX = normal or extended (FFh) FCB
+; Returns AL=00h on match (writes unopened FCB dir entry to DTA), AL=FFh on failure.
+fcb_find_impl:
+    push ds
+    pop es
+    mov bx, dx                  ; ES:BX = caller FCB start
+    xor cl, cl                  ; CL = is_ext (0=normal, 1=extended)
+    xor ch, ch                  ; CH = attr_mask
+    cmp byte [es:bx], 0xFF
+    jne .ff_not_ext
+    mov cl, 1
+    mov ch, [es:bx + 6]         ; extended search attr
+    add bx, 7                   ; ES:BX -> drive byte + 11B pattern
+.ff_not_ext:
+    ; Copy 11-byte wildcard pattern to CS:ff_pat
+    push es
+    push bx
+    mov si, bx
+    inc si
+    push cs
+    pop ds
+    mov di, ff_pat
+    push cx
+    mov cx, 11
+.ff_cp_pat:
+    mov al, [es:si]
+    mov [di], al
+    inc si
+    inc di
+    loop .ff_cp_pat
+    pop cx
+    pop bx
+    pop es
+
+    ; Save original cur_drive
+    mov dl, [cur_drive]
+    push dx                     ; [sp] = saved cur_drive
+
+    cmp ah, 0x12
+    je .ff_next
+
+    ; AH=11h FindFirst
+    mov al, [es:bx]             ; 0=default, 1=A:, 2=B:, ...
+    test al, al
+    jnz .ff_drv_given
+    mov al, [cur_drive]
+    inc al
+.ff_drv_given:
+    cmp al, 1
+    jb .ff_fail_pop
+    cmp al, 26
+    ja .ff_fail_pop
+    mov [ff_drive], al          ; 1-based drive
+    dec al
+    mov [cur_drive], al
+    call get_cwd_cl_ax
+    mov [ff_dir_cl], ax
+    mov word [ff_idx], 0
+    mov [ff_attr], ch           ; low byte = attr_mask
+    mov [ff_attr + 1], cl       ; high byte = is_ext
+    jmp .ff_scan_init
+
+.ff_next:
+    ; AH=12h FindNext: restore state from FCB reserved bytes (+0x0C..+0x12)
+    mov ax, [es:bx + 0x0C]
+    mov [ff_idx], ax
+    mov ax, [es:bx + 0x0E]
+    mov [ff_dir_cl], ax
+    mov al, [es:bx + 0x10]
+    mov [ff_drive], al
+    mov ch, [es:bx + 0x11]
+    mov cl, [es:bx + 0x12]
+    mov [ff_attr], ch
+    mov [ff_attr + 1], cl
+    test al, al
+    jz .ff_fail_pop
+    dec al
+    mov [cur_drive], al
+
+.ff_scan_init:
+    push es
+    push bx
+    call load_fat_and_root
+    jc .ff_fail_pop2
+
+.ff_loop:
+    mov bx, [ff_idx]
+    inc word [ff_idx]
+    mov ax, [ff_dir_cl]
+    call dir_read_entry         ; ES:SI = 32B entry, CF=1 at end
+    jc .ff_fail_pop2
+    mov al, [es:si]
+    test al, al
+    jz .ff_fail_pop2
+    cmp al, 0xE5
+    je .ff_loop
+    mov al, [es:si + 11]        ; entry attr
+    cmp al, 0x0F                ; skip LFN slot
+    je .ff_loop
+
+    ; Attribute match:
+    mov ah, [ff_attr]           ; search attr mask
+    cmp ah, 0x08
+    je .ff_chk_vol_only
+    test al, 0x08               ; skip volume label unless mask == 0x08
+    jnz .ff_loop
+    and al, 0x16                ; H(02)|S(04)|D(10)
+    not ah
+    test al, ah
+    jnz .ff_loop
+    jmp .ff_chk_name
+.ff_chk_vol_only:
+    test al, 0x08
+    jz .ff_loop
+
+.ff_chk_name:
+    mov cx, 11
+    mov di, ff_pat
+    push si
+.ff_mc:
+    mov al, [di]
+    cmp al, '?'
+    je .ff_m_ok
+    cmp al, [es:si]
+    jne .ff_m_fail
+.ff_m_ok:
+    inc di
+    inc si
+    loop .ff_mc
+    pop si
+    jmp .ff_matched
+.ff_m_fail:
+    pop si
+    jmp .ff_loop
+
+.ff_matched:
+    ; Copy 32-byte raw dir entry from ES:SI to kernel tmp (ff_tmp_ent via stack)
+    sub sp, 32
+    mov di, sp
+    push cx
+    mov cx, 16
+.ff_save_ent:
+    mov ax, [es:si]
+    mov [ss:di], ax
+    add si, 2
+    add di, 2
+    loop .ff_save_ent
+    pop cx
+
+    ; Write DTA (dta_seg:dta_off)
+    mov ax, [dta_seg]
+    mov es, ax
+    mov di, [dta_off]
+    cmp byte [ff_attr + 1], 0   ; is_ext?
+    je .ff_dta_norm
+    mov byte [es:di + 0], 0xFF
+    mov word [es:di + 1], 0
+    mov word [es:di + 3], 0
+    mov byte [es:di + 5], 0
+    mov al, [ff_attr]
+    mov [es:di + 6], al
+    add di, 7
+.ff_dta_norm:
+    mov al, [ff_drive]
+    mov [es:di], al
+    inc di
+    mov si, sp
+    push cx
+    mov cx, 16
+.ff_wr_ent:
+    mov ax, [ss:si]
+    mov [es:di], ax
+    add si, 2
+    add di, 2
+    loop .ff_wr_ent
+    pop cx
+    add sp, 32
+
+    ; Save scan cursor back to caller FCB (+0x0C..+0x12)
+    pop bx
+    pop es
+    mov ax, [ff_idx]
+    mov [es:bx + 0x0C], ax
+    mov ax, [ff_dir_cl]
+    mov [es:bx + 0x0E], ax
+    mov al, [ff_drive]
+    mov [es:bx + 0x10], al
+    mov al, [ff_attr]
+    mov [es:bx + 0x11], al
+    mov al, [ff_attr + 1]
+    mov [es:bx + 0x12], al
+
+    pop dx
+    mov [cur_drive], dl
+    xor al, al
+    ret
+
+.ff_fail_pop2:
+    pop bx
+    pop es
+.ff_fail_pop:
+    pop dx
+    mov [cur_drive], dl
+    mov al, 0xFF
     ret
 
 ; fcb_open_impl: DS:DX = caller FCB -> fills +0E/+10/+14/+16/+20, AL=00h/FFh (SPEC-0052)
