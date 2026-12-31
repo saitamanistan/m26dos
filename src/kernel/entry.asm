@@ -2544,6 +2544,7 @@ int21_handler:
     jmp .fn40_loop
 
 .fn40_sync:
+    call lseek_cache_inv
     ; Update directory entry first_cluster (+26) and size_lo (+28/+30) for root or subdir
     call ftab_sync_dir_entry
     jc .fn40_ioerr
@@ -2897,6 +2898,18 @@ int21_handler:
     call switch_to_hdl_drv
     pop ax
 
+    ; Save old 32-bit position and slot index (BX = 0..FTAB_SLOTS-1)
+    mov [cs:lseek_slot], bl
+    push bx
+    call ftab_slot_word_idx
+    push ax
+    mov ax, [si + 8]
+    mov [cs:lseek_old_lo], ax
+    mov ax, [cs:ftab_pos_hi + bx]
+    mov [cs:lseek_old_hi], ax
+    pop ax
+    pop bx
+
     cmp al, 0
     je .fn42_set
     cmp al, 1
@@ -2927,27 +2940,161 @@ int21_handler:
     adc dx, cx
     pop bx
 .fn42_apply:
+    ; Fast path 1: exact same position (e.g. ftell: AX=4201h CX=0 DX=0) -> 0 I/O
+    cmp ax, [cs:lseek_old_lo]
+    jne .fn42_pos_changed
+    cmp dx, [cs:lseek_old_hi]
+    je .fn42_fast_ret
+.fn42_pos_changed:
     push bx
     call ftab_slot_word_idx
     mov [si + 8], ax            ; new pos_lo
     mov [cs:ftab_pos_hi + bx], dx ; new pos_hi
     pop bx
-    ; Recompute curr_cluster by stepping (pos / cluster_bytes) clusters from first_cluster
+
+    ; Fast path 2: seek to EOF hits lseek_eof cache -> 0 I/O
     push ax
     push cx
     push dx
     push bx
+    mov cx, dx                  ; CX:AX = new pos
+    call ftab_slot_word_idx
+    mov dx, [cs:ftab_size_hi + bx]
+    cmp ax, [si + 6]
+    jne .fn42_not_eof_hit
+    cmp cx, dx
+    jne .fn42_not_eof_hit
+    mov byte [cs:lseek_is_eof], 1
+    mov bl, [cs:cur_drive]
+    cmp bl, [cs:lseek_eof_drv]
+    jne .fn42_not_eof_hit
+    mov bl, [cs:lseek_slot]
+    cmp bl, [cs:lseek_eof_slot]
+    jne .fn42_not_eof_hit
+    cmp ax, [cs:lseek_eof_sz_lo]
+    jne .fn42_not_eof_hit
+    cmp cx, [cs:lseek_eof_sz_hi]
+    jne .fn42_not_eof_hit
+    ; Cache hit for EOF cluster!
+    ; Save old_pos into lseek_prev before switching curr_cluster to EOF
+    mov ax, [si + 4]
+    cmp ax, 2
+    jb .fn42_eof_set_cl
+    call is_eoc_cluster
+    jc .fn42_eof_set_cl
+    push ax
+    call get_cluster_bytes
+    mov bx, ax
+    mov ax, [cs:lseek_old_lo]
+    mov dx, [cs:lseek_old_hi]
+    call div_u32_u16
+    mov [cs:lseek_prev_step_lo], ax
+    mov [cs:lseek_prev_step_hi], dx
+    pop ax
+    mov [cs:lseek_prev_cl], ax
+    mov bl, [cs:cur_drive]
+    mov [cs:lseek_prev_drv], bl
+    mov bl, [cs:lseek_slot]
+    mov [cs:lseek_prev_slot], bl
+.fn42_eof_set_cl:
+    mov ax, [cs:lseek_eof_cl]
+    mov [si + 4], ax
+    pop bx
+    pop dx
+    pop cx
+    pop ax
+    jmp .fn42_fast_ret
+.fn42_not_eof_hit:
+    mov byte [cs:lseek_is_eof], 0
+    cmp ax, [si + 6]
+    jne .fn42_chk_steps
+    cmp cx, dx
+    jne .fn42_chk_steps
+    mov byte [cs:lseek_is_eof], 1
+.fn42_chk_steps:
     call get_cluster_bytes
     mov bx, ax                  ; BX = cluster bytes (1024 on 2HD FDD, 512*spc on HDD)
+    ; Compute old_step into lseek_old_step_hi:lo
+    mov ax, [cs:lseek_old_lo]
+    mov dx, [cs:lseek_old_hi]
+    call div_u32_u16
+    mov [cs:lseek_old_step_lo], ax
+    mov [cs:lseek_old_step_hi], dx
+    ; Save old (drv, slot, old_step, old_curr_cl) into lseek_prev if valid non-EOC
+    mov ax, [si + 4]
+    cmp ax, 2
+    jb .fn42_no_save_prev
+    call is_eoc_cluster
+    jc .fn42_no_save_prev
+    mov [cs:lseek_prev_cl], ax
+    mov ax, [cs:lseek_old_step_lo]
+    mov [cs:lseek_prev_step_lo], ax
+    mov ax, [cs:lseek_old_step_hi]
+    mov [cs:lseek_prev_step_hi], ax
+    mov al, [cs:cur_drive]
+    mov [cs:lseek_prev_drv], al
+    mov al, [cs:lseek_slot]
+    mov [cs:lseek_prev_slot], al
+.fn42_no_save_prev:
+    ; Compute new_step = new_pos / cluster_bytes
     push bx
     call ftab_slot_word_idx
     mov dx, [cs:ftab_pos_hi + bx]
     pop bx
     mov ax, [si + 8]
-    call div_u32_u16            ; DX:AX = cluster steps
+    call div_u32_u16            ; DX:AX = new cluster step
+    ; Fast path 3: new_step == 0 -> first_cluster (0 I/O)
     mov cx, ax
-    pop bx
+    or cx, dx
+    jnz .fn42_chk_same_step
+    mov ax, [si + 2]
+    jmp .fn42_cl_done
+.fn42_chk_same_step:
+    ; Fast path 4: new_step == old_step and curr_cluster valid non-EOC -> keep curr_cluster (0 I/O)
+    mov cx, ax                  ; CX = new_step_lo, DX = new_step_hi
+    cmp cx, [cs:lseek_old_step_lo]
+    jne .fn42_chk_prev_cache
+    cmp dx, [cs:lseek_old_step_hi]
+    jne .fn42_chk_prev_cache
+    mov ax, [si + 4]
+    cmp ax, 2
+    jb .fn42_chk_prev_cache
+    call is_eoc_cluster
+    jc .fn42_chk_prev_cache
+    jmp .fn42_cl_done
+.fn42_chk_prev_cache:
+    ; Fast path 5: new_step hits lseek_prev cache (0 I/O)
+    mov al, [cs:cur_drive]
+    cmp al, [cs:lseek_prev_drv]
+    jne .fn42_chk_fwd
+    mov al, [cs:lseek_slot]
+    cmp al, [cs:lseek_prev_slot]
+    jne .fn42_chk_fwd
+    cmp cx, [cs:lseek_prev_step_lo]
+    jne .fn42_chk_fwd
+    cmp dx, [cs:lseek_prev_step_hi]
+    jne .fn42_chk_fwd
+    mov ax, [cs:lseek_prev_cl]
+    jmp .fn42_cl_done
+.fn42_chk_fwd:
+    ; Fast path 6: forward seek from valid non-EOC curr_cluster (delta steps only)
+    mov bx, [si + 4]
+    cmp bx, 2
+    jb .fn42_walk_from_first
+    mov ax, bx
+    call is_eoc_cluster
+    jc .fn42_walk_from_first
+    cmp dx, [cs:lseek_old_step_hi]
+    jb .fn42_walk_from_first
+    ja .fn42_walk_from_first
+    cmp cx, [cs:lseek_old_step_lo]
+    jbe .fn42_walk_from_first
+    sub cx, [cs:lseek_old_step_lo]
+    mov ax, bx
+    jmp .fn42_do_walk
+.fn42_walk_from_first:
     mov ax, [si + 2]            ; first_cluster
+.fn42_do_walk:
     test cx, cx
     jz .fn42_cl_done
     push ax
@@ -2960,9 +3107,27 @@ int21_handler:
     loop .fn42_step
 .fn42_cl_done:
     mov [si + 4], ax
+    ; Save EOF cluster cache if new_pos == size
+    cmp byte [cs:lseek_is_eof], 1
+    jne .fn42_no_save_eof
+    mov [cs:lseek_eof_cl], ax
+    mov al, [cs:cur_drive]
+    mov [cs:lseek_eof_drv], al
+    mov al, [cs:lseek_slot]
+    mov [cs:lseek_eof_slot], al
+    push bx
+    call ftab_slot_word_idx
+    mov ax, [si + 6]
+    mov [cs:lseek_eof_sz_lo], ax
+    mov ax, [cs:ftab_size_hi + bx]
+    mov [cs:lseek_eof_sz_hi], ax
+    pop bx
+.fn42_no_save_eof:
+    pop bx
     pop dx
     pop cx
     pop ax
+.fn42_fast_ret:
     call restore_hdl_drv
     ; DX:AX = new 32-bit position
     pop ds
@@ -6522,6 +6687,7 @@ int21_handler:
     mov [ftab_dir_cl + bx], ax
     mov word [ftab_size_hi + bx], 0
     mov word [ftab_pos_hi + bx], 0
+    call lseek_cache_inv
     pop bx
     cmp byte [cs:path_drv_switched], 1
     jne .fn3c_no_flush
@@ -6650,6 +6816,7 @@ int21_handler:
     mov ax, [cs:last_found_size_hi]
     mov [cs:ftab_size_hi + bx], ax
     mov word [cs:ftab_pos_hi + bx], 0
+    call lseek_cache_inv
     pop bx
     pop ax
     jmp .fn3d_finish_slot
@@ -6754,6 +6921,7 @@ int21_handler:
     jne .fn3e_do
     mov word [cs:redir_hdl_2], 0xFFFF
 .fn3e_do:
+    call lseek_cache_inv
     sub bx, 5
     mov al, 12
     mul bl
@@ -7581,12 +7749,18 @@ con_putc:
     cmp al, 0x7E
     ja .done_no_sync
     mov byte [esc_state], 0
+    cmp byte [esc_csi_priv], '>'
+    je .csi_priv_gt
     cmp byte [esc_csi_priv], 0
     jne .done_no_sync
     cmp al, 'H'
     je .csi_cup
     cmp al, 'f'
     je .csi_cup
+    cmp al, 'J'
+    je .csi_ed
+    cmp al, 'K'
+    je .csi_el
     cmp al, 'n'
     je .csi_dsr
     jmp .done_no_sync
@@ -7613,6 +7787,23 @@ con_putc:
     mov al, 255
 .csi_digit_store:
     mov [esc_csi_p1 + bx], al
+    jmp .done_no_sync
+.csi_priv_gt:
+    ; PC-98 private modes: ESC[>5h hides cursor, ESC[>5l shows cursor.
+    cmp byte [esc_csi_p1], 5
+    jne .done_no_sync
+    cmp al, 'h'
+    je .csi_cur_off
+    cmp al, 'l'
+    je .csi_cur_on
+    jmp .done_no_sync
+.csi_cur_off:
+    mov ax, 0x1200              ; PC-98 INT 18h AH=12h: cursor OFF
+    int 0x18
+    jmp .done_no_sync
+.csi_cur_on:
+    mov ax, 0x1100              ; PC-98 INT 18h AH=11h: cursor ON
+    int 0x18
     jmp .done_no_sync
 .csi_cup:
     mov al, [esc_csi_p1]
@@ -7642,6 +7833,78 @@ con_putc:
 .csi_cup_c_ok:
     mov [cur_col], al
     jmp .sync
+.csi_ed:
+    ; Erase in Display: ESC[2J clears full screen & homes cursor;
+    ; ESC[J / ESC[0J clears from cursor to end of screen.
+    cmp byte [esc_csi_p1], 2
+    jne .csi_ed_0
+    call clear_screen
+    jmp .done_no_sync
+.csi_ed_0:
+    cmp byte [esc_csi_p1], 0
+    jne .done_no_sync
+    ; Compute DI = (cur_row * SCREEN_COLS + cur_col) * 2
+    push cx
+    mov al, [cur_row]
+    xor ah, ah
+    mov bl, SCREEN_COLS
+    mul bl
+    mov dl, [cur_col]
+    xor dh, dh
+    add ax, dx
+    mov dx, ax                  ; DX = start cell index
+    mov cx, SCREEN_COLS * SCREEN_ROWS
+    sub cx, dx
+    jbe .csi_ed_done
+    shl dx, 1
+    push cx
+    mov ax, TVRAM_CHAR
+    mov es, ax
+    mov di, dx
+    mov ax, 0x0020
+    rep stosw
+    pop cx
+    mov ax, TVRAM_ATTR
+    mov es, ax
+    mov di, dx
+    mov ax, ATTR_WHITE
+    rep stosw
+.csi_ed_done:
+    pop cx
+    jmp .done_no_sync
+.csi_el:
+    ; Erase in Line: ESC[K / ESC[0K clears from cursor to end of current row.
+    cmp byte [esc_csi_p1], 0
+    jne .done_no_sync
+    push cx
+    mov al, [cur_row]
+    xor ah, ah
+    mov bl, SCREEN_COLS
+    mul bl
+    mov dl, [cur_col]
+    xor dh, dh
+    add ax, dx
+    shl ax, 1
+    mov dx, ax                  ; DX = byte offset
+    mov cl, SCREEN_COLS
+    sub cl, [cur_col]
+    jbe .csi_el_done
+    xor ch, ch
+    push cx
+    mov ax, TVRAM_CHAR
+    mov es, ax
+    mov di, dx
+    mov ax, 0x0020
+    rep stosw
+    pop cx
+    mov ax, TVRAM_ATTR
+    mov es, ax
+    mov di, dx
+    mov ax, ATTR_WHITE
+    rep stosw
+.csi_el_done:
+    pop cx
+    jmp .done_no_sync
 .csi_dsr:
     cmp byte [esc_csi_p1], 6
     jne .done_no_sync
@@ -9241,6 +9504,7 @@ load_fat_and_root:
     pop ax
     jc .err
 .do_reload:
+    call lseek_cache_inv
     mov byte [cs:fat_root_cached_drv], 0xFF
     mov byte [cs:fat_dirty_mask], 0
     mov word [cs:root_dirty_mask], 0
@@ -15182,6 +15446,27 @@ dir_last_lba:       dw 0
 ftab_dir_cl:        times FTAB_SLOTS dw 0
 ftab_size_hi:       times FTAB_SLOTS dw 0
 ftab_pos_hi:        times FTAB_SLOTS dw 0
+lseek_slot:         db 0
+lseek_is_eof:       db 0
+lseek_old_lo:       dw 0
+lseek_old_hi:       dw 0
+lseek_old_step_lo:  dw 0
+lseek_old_step_hi:  dw 0
+lseek_prev_drv:     db 0xFF
+lseek_prev_slot:    db 0xFF
+lseek_prev_step_lo: dw 0
+lseek_prev_step_hi: dw 0
+lseek_prev_cl:      dw 0
+lseek_eof_drv:      db 0xFF
+lseek_eof_slot:     db 0xFF
+lseek_eof_sz_lo:    dw 0
+lseek_eof_sz_hi:    dw 0
+lseek_eof_cl:       dw 0
+
+lseek_cache_inv:
+    mov byte [cs:lseek_prev_drv], 0xFF
+    mov byte [cs:lseek_eof_drv], 0xFF
+    ret
 
 ; ftab_slot_word_idx: SI -> ftab slot; returns BX = slot_index * 2 (preserves AX,CX,DX,SI)
 ftab_slot_word_idx:
