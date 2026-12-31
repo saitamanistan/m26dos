@@ -1170,12 +1170,25 @@ draw_fnkey_bar:
     push cs
     pop ds
     cld
+    ; Select base offset: +0 (F1..F10) or +160 (Shift+F1..F10 / F11..F20)
+    xor dx, dx
+    push ds
+    xor ax, ax
+    mov ds, ax
+    mov al, [0x053A]
+    pop ds
+    and al, 0x01
+    mov [last_fk_shift], al
+    jz .fk_base_ok
+    mov dx, 160
+.fk_base_ok:
     xor bx, bx                  ; key index 0..9
 .fk_loop:
     mov si, bx
     mov cl, 4
     shl si, cl
     add si, fnkey_tbl
+    add si, dx
     cmp byte [si], 0xFE
     jne .fk_next
     ; compute col = (bx < 5) ? (4 + bx*7) : (42 + (bx-5)*7)
@@ -1183,13 +1196,13 @@ draw_fnkey_bar:
     cmp ax, 5
     jb .fk_left
     sub ax, 5
-    mov dl, 7
-    mul dl
+    mov cl, 7
+    mul cl
     add ax, 42
     jmp .fk_col_ok
 .fk_left:
-    mov dl, 7
-    mul dl
+    mov cl, 7
+    mul cl
     add ax, 4
 .fk_col_ok:
     shl ax, 1
@@ -7996,6 +8009,20 @@ kbd_expand_scancode:
     ret
 
 kbd_poll:
+    push ax
+    push ds
+    xor ax, ax
+    mov ds, ax
+    cmp byte [0x0711], 0
+    je .kp_no_fk
+    mov al, [0x053A]
+    and al, 0x01
+    cmp al, [cs:last_fk_shift]
+    je .kp_no_fk
+    call draw_fnkey_bar
+.kp_no_fk:
+    pop ds
+    pop ax
     push bx
     mov bl, [cs:kbd_seq_pos]
     cmp bl, [cs:kbd_seq_len]
@@ -14975,6 +15002,7 @@ kbd_seq_buf: times 16 db 0
 ;   0..159   : F1..F10 (10 x 16B)
 ;   160..319 : Shift+F1..F10 (10 x 16B)
 ;   320..385 : ROLL UP, ROLL DN, INS, DEL, UP, LEFT, RIGHT, DOWN, HOME, HELP, SH+HOME (11 x 6B)
+last_fk_shift: db 0
 fnkey_tbl:
     times 320 db 0
     db 0,0,0,0,0,0              ; E0 ROLL UP (36h)

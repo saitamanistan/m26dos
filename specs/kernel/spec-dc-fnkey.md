@@ -57,7 +57,8 @@ Contract for NEC PC-9800 MS-DOS `INT DCh` function/editing key definition table 
 - Layout (PC-98 80-column standard): 10 buttons of 6 cells each, attribute `0xE5` (reverse white):
   - `F1..F5` start at columns `4, 11, 18, 25, 32`
   - `F6..F10` start at columns `42, 49, 56, 63, 70` (4-cell center gap)
-- Each button reads `fnkey_tbl + k*16`; when byte 0 is `FEh`, bytes `1..5` are rendered (ANK/half-width katakana as 1 cell; Shift_JIS kanji converted to PC-98 JIS as 2 cells) and padded to 6 cells with spaces.
+- Each button reads `fnkey_tbl + k*16` (or `fnkey_tbl + 160 + k*16` when `SHIFT` bit 0 of `0000:053Ah` is set, showing `F11..F20` / `Shift+F1..F10`); when byte 0 is `FEh`, bytes `1..5` are rendered (ANK/half-width katakana as 1 cell; Shift_JIS kanji converted to PC-98 JIS as 2 cells) and padded to 6 cells with spaces.
+- `kbd_poll` refreshes row 24 when `0000:0711h != 0` and `0000:053Ah & 1` changes.
 
 ## 6. `UNVERIFIED`
 
