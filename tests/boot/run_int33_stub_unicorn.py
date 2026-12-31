@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-"""SPEC-0051 regression test: INT 33h is initialized to a safe IRET stub."""
+"""SPEC-0051 / m26dos#96 test: built-in PC-98 INT 33h mouse driver.
+
+Verifies:
+  1) Default (MOUSE=ON):
+     - INT 33h AX=0000h returns AX=FFFFh, BX=2
+     - AX=0004h (320, 200) + AX=0001h (SHOW) draws cursor on GVRAM
+     - AX=0004h (400, 250) moves cursor cleanly (old pos restored, new pos drawn)
+     - AX=0002h (HIDE) cleanly restores GVRAM (zeroed)
+  2) CONFIG.SYS with MOUSE=OFF:
+     - INT 33h AX=0000h returns AX=0000h, BX=0
+     - AX=0001h does not draw on GVRAM
+"""
 
 import argparse
 import os
@@ -16,75 +27,156 @@ DEFAULT_BIOS_DIR = Path(
 )
 PROMPT = "A:\\>"
 
-TEST_ASM = r"""bits 16
+TEST_ON_ASM = r"""bits 16
 cpu 8086
 org 0x0100
 
 start:
-    ; Verify IVT 33h (0000:00CCh) is non-zero
+    ; Verify IVT 33h is non-zero
     xor ax, ax
     mov es, ax
     mov ax, [es:0x33 * 4]
     or ax, [es:0x33 * 4 + 2]
     jz .fail_vec
 
-    ; Call INT 33h AX=0000h (mouse reset) - must return safely with AX=0000h
+    ; Reset: expect AX=FFFFh, BX=2
     xor ax, ax
     int 0x33
-    test ax, ax
-    jnz .fail_ax
+    cmp ax, 0xFFFF
+    jne .fail_reset
+    cmp bx, 2
+    jne .fail_reset
 
-    mov ah, 0x09
+    ; Move to (320, 200) and show cursor
+    mov ax, 0x0004
+    mov cx, 320
+    mov dx, 200
+    int 0x33
+    mov ax, 0x0001
+    int 0x33
+
+    ; Verify GVRAM B-plane at (320, 200) = A800:(200*80 + 40) is non-zero
+    mov ax, 0xA800
+    mov es, ax
+    mov al, [es:200 * 80 + 40]
+    test al, al
+    jz .fail_show
+
+    ; Move cursor to (400, 250) -> old (320,200) must clear, new (400,250) non-zero
+    mov ax, 0x0004
+    mov cx, 400
+    mov dx, 250
+    int 0x33
+    mov al, [es:200 * 80 + 40]
+    test al, al
+    jnz .fail_move_old
+    mov al, [es:250 * 80 + 50]
+    test al, al
+    jz .fail_move_new
+
+    ; Hide cursor -> (400, 250) must be cleared
+    mov ax, 0x0002
+    int 0x33
+    mov al, [es:250 * 80 + 50]
+    test al, al
+    jnz .fail_hide
+
     mov dx, msg_ok
+    jmp .out_ok
+.fail_vec:      mov dx, f_vec
+                jmp .die
+.fail_reset:    mov dx, f_rst
+                jmp .die
+.fail_show:     mov dx, f_show
+                jmp .die
+.fail_move_old: mov dx, f_old
+                jmp .die
+.fail_move_new: mov dx, f_new
+                jmp .die
+.fail_hide:     mov dx, f_hide
+.die:
+    mov ah, 0x09
+    int 0x21
+    mov ax, 0x4C01
+    int 0x21
+.out_ok:
+    mov ah, 0x09
     int 0x21
     mov ax, 0x4C00
     int 0x21
 
-.fail_vec:
-    mov dx, f_vec
-    jmp .die
-.fail_ax:
-    mov dx, f_ax
+msg_ok: db "INT33ON:PASS", 13, 10, "$"
+f_vec:  db "INT33ON:FAIL_VEC", 13, 10, "$"
+f_rst:  db "INT33ON:FAIL_RST", 13, 10, "$"
+f_show: db "INT33ON:FAIL_SHOW", 13, 10, "$"
+f_old:  db "INT33ON:FAIL_OLD", 13, 10, "$"
+f_new:  db "INT33ON:FAIL_NEW", 13, 10, "$"
+f_hide: db "INT33ON:FAIL_HIDE", 13, 10, "$"
+"""
+
+TEST_OFF_ASM = r"""bits 16
+cpu 8086
+org 0x0100
+
+start:
+    xor ax, ax
+    int 0x33
+    test ax, ax
+    jnz .fail_ax
+    test bx, bx
+    jnz .fail_ax
+
+    mov ax, 0x0004
+    mov cx, 320
+    mov dx, 200
+    int 0x33
+    mov ax, 0x0001
+    int 0x33
+    mov ax, 0xA800
+    mov es, ax
+    mov al, [es:200 * 80 + 40]
+    test al, al
+    jnz .fail_draw
+
+    mov dx, msg_ok
+    mov ah, 0x09
+    int 0x21
+    mov ax, 0x4C00
+    int 0x21
+.fail_ax:   mov dx, f_ax
+            jmp .die
+.fail_draw: mov dx, f_draw
 .die:
     mov ah, 0x09
     int 0x21
     mov ax, 0x4C01
     int 0x21
 
-msg_ok: db "INT33:PASS", 13, 10, "$"
-f_vec:  db "INT33:FAIL_VEC", 13, 10, "$"
-f_ax:   db "INT33:FAIL_AX", 13, 10, "$"
+msg_ok: db "INT33OFF:PASS", 13, 10, "$"
+f_ax:   db "INT33OFF:FAIL_AX", 13, 10, "$"
+f_draw: db "INT33OFF:FAIL_DRAW", 13, 10, "$"
 """
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--bios-dir", default=str(DEFAULT_BIOS_DIR))
-    ap.add_argument("--image", default=str(ROOT / "build" / "m26dos-boot.img"))
-    args = ap.parse_args()
-
-    bios_dir = Path(args.bios_dir)
-    banks_dir = bios_dir / "dist" / "banks"
-    if not banks_dir.exists():
-        banks_dir = bios_dir / "build" / "banks"
-    sys.path.insert(0, str(bios_dir / "unicorn-harness" / "bios"))
-    import bios_harness  # noqa: E402
-
+def run_case(bios_harness, banks_dir: Path, img_path: Path, asm_src: str,
+             com_name: bytes, cmd: str, marker: str, config_sys: bytes | None) -> int:
     work_dir = ROOT / "build" / "tests"
     work_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=work_dir) as tmp:
         tmp_path = Path(tmp)
-        asm = tmp_path / "int33t.asm"
-        com = tmp_path / "INT33T.COM"
-        asm.write_text(TEST_ASM, encoding="ascii")
+        asm = tmp_path / "t.asm"
+        com = tmp_path / "T.COM"
+        asm.write_text(asm_src, encoding="ascii")
         h.run_nasm(asm, com)
 
         fx = tmp_path / "test.img"
-        data = bytearray(Path(args.image).read_bytes())
+        data = bytearray(img_path.read_bytes())
         bps = 1024
         fat = bytearray(data[bps : 3 * bps])
         root = bytearray(data[5 * bps : 11 * bps])
-        h.inject_file(data, fat, root, b"INT33T  COM", com.read_bytes())
+        h.inject_file(data, fat, root, com_name, com.read_bytes())
+        if config_sys is not None:
+            h.inject_file(data, fat, root, b"CONFIG  SYS", config_sys)
         data[bps : 3 * bps] = fat
         data[3 * bps : 5 * bps] = fat
         data[5 * bps : 11 * bps] = root
@@ -102,21 +194,40 @@ def main() -> int:
 
         _, _, ok = h.run_until(machine, bios_harness, lambda t: PROMPT in t, 15_000_000)
         if not ok:
-            print("FAIL: did not reach prompt")
+            print(f"FAIL ({marker}): did not reach prompt")
             return 1
 
-        h.send_text(machine, bios_harness, "int33t\r")
-        text, _, ok = h.run_until(machine, bios_harness, lambda t: "INT33:" in t, 15_000_000)
+        h.send_text(machine, bios_harness, cmd + "\r")
+        text, _, ok = h.run_until(machine, bios_harness, lambda t: marker + ":" in t, 15_000_000)
         if not ok:
-            print("FAIL: INT33T did not print result")
+            print(f"FAIL ({marker}): did not print result")
             return 1
-        if "INT33:PASS" in text:
-            print("PASS: INT33:PASS")
+        if f"{marker}:PASS" in text:
+            print(f"PASS: {marker}:PASS")
             return 0
         for line in [text[i : i + 80].rstrip() for i in range(0, 2000, 80)]:
-            if "INT33:" in line:
+            if f"{marker}:" in line:
                 print(f"FAIL: {line}")
         return 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--bios-dir", default=str(DEFAULT_BIOS_DIR))
+    ap.add_argument("--image", default=str(ROOT / "build" / "m26dos-boot.img"))
+    args = ap.parse_args()
+
+    bios_dir = Path(args.bios_dir)
+    banks_dir = bios_dir / "dist" / "banks"
+    if not banks_dir.exists():
+        banks_dir = bios_dir / "build" / "banks"
+    sys.path.insert(0, str(bios_dir / "unicorn-harness" / "bios"))
+    import bios_harness  # noqa: E402
+
+    img_path = Path(args.image)
+    rc1 = run_case(bios_harness, banks_dir, img_path, TEST_ON_ASM, b"INT33ON COM", "int33on", "INT33ON", None)
+    rc2 = run_case(bios_harness, banks_dir, img_path, TEST_OFF_ASM, b"INT33OFFCOM", "int33off", "INT33OFF", b"MOUSE=OFF\r\n")
+    return 1 if (rc1 or rc2) else 0
 
 
 if __name__ == "__main__":

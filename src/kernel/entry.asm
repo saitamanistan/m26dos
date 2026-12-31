@@ -237,6 +237,19 @@ int28_handler:
 
 int33_handler:
     ; Built-in PC-98 bus mouse INT 33h driver (ports 7FD9h/7FDDh/7FDFh, m26dos#96)
+    ; Can be disabled via CONFIG.SYS MOUSE=OFF (cfg_mouse = 0).
+    cmp byte [cs:cfg_mouse], 0
+    jne .m_enabled
+    cmp ax, 0x0000
+    je .m_disabled_rst
+    cmp ax, 0x0021
+    je .m_disabled_rst
+    iret
+.m_disabled_rst:
+    xor ax, ax
+    xor bx, bx
+    iret
+.m_enabled:
     cmp ax, 0x0000
     je .m_reset
     cmp ax, 0x0021
@@ -270,6 +283,7 @@ int33_handler:
     iret
 
 .m_reset:
+    call mouse_cursor_hide
     push dx
     mov dx, 0x7FDF
     mov al, 0x93                ; PC-98 bus mouse 8255 mode: A/B/CL input, CH output
@@ -288,20 +302,24 @@ int33_handler:
     mov word [cs:ms_dy], 0
     mov word [cs:ms_btn], 0
     mov word [cs:ms_vis], 0
+    mov word [cs:ms_drawn], 0
     mov ax, 0xFFFF              ; mouse driver installed
     mov bx, 2                   ; 2-button mouse
     iret
 
 .m_show:
     mov word [cs:ms_vis], 1
+    call mouse_cursor_sync
     iret
 
 .m_hide:
     mov word [cs:ms_vis], 0
+    call mouse_cursor_hide
     iret
 
 .m_status:
     call mouse_poll_hw
+    call mouse_cursor_sync
     mov bx, [cs:ms_btn]
     mov cx, [cs:ms_x]
     mov dx, [cs:ms_y]
@@ -311,10 +329,12 @@ int33_handler:
     mov [cs:ms_x], cx
     mov [cs:ms_y], dx
     call mouse_clamp
+    call mouse_cursor_sync
     iret
 
 .m_btn_info:
     call mouse_poll_hw
+    call mouse_cursor_sync
     mov ax, [cs:ms_btn]
     xor bx, bx
     mov cx, [cs:ms_x]
@@ -329,6 +349,7 @@ int33_handler:
     mov [cs:ms_min_x], cx
     mov [cs:ms_max_x], dx
     call mouse_clamp
+    call mouse_cursor_sync
     iret
 
 .m_set_yrange:
@@ -339,6 +360,7 @@ int33_handler:
     mov [cs:ms_min_y], cx
     mov [cs:ms_max_y], dx
     call mouse_clamp
+    call mouse_cursor_sync
     iret
 
 .m_motion:
@@ -479,6 +501,133 @@ ms_dx:      dw 0
 ms_dy:      dw 0
 ms_btn:     dw 0
 ms_vis:     dw 0
+ms_drawn:   dw 0
+ms_drawn_x: dw 0
+ms_drawn_y: dw 0
+
+; 8x10 white arrow cursor bitmap (MSB = leftmost pixel)
+ms_arrow_bmp:
+    db 0x80, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC, 0xF0, 0xD8, 0x0C, 0x0C
+
+mouse_cursor_hide:
+    cmp word [cs:ms_drawn], 0
+    je .mch_done
+    push ax
+    push bx
+    mov ax, [cs:ms_drawn_x]
+    mov bx, [cs:ms_drawn_y]
+    call mouse_xor_cursor
+    mov word [cs:ms_drawn], 0
+    pop bx
+    pop ax
+.mch_done:
+    ret
+
+mouse_cursor_sync:
+    cmp word [cs:ms_vis], 0
+    je mouse_cursor_hide
+    push ax
+    push bx
+    mov ax, [cs:ms_x]
+    mov bx, [cs:ms_y]
+    cmp word [cs:ms_drawn], 0
+    je .mcs_draw
+    cmp ax, [cs:ms_drawn_x]
+    jne .mcs_move
+    cmp bx, [cs:ms_drawn_y]
+    je .mcs_done
+.mcs_move:
+    call mouse_cursor_hide
+.mcs_draw:
+    mov ax, [cs:ms_x]
+    mov bx, [cs:ms_y]
+    mov [cs:ms_drawn_x], ax
+    mov [cs:ms_drawn_y], bx
+    call mouse_xor_cursor
+    mov word [cs:ms_drawn], 1
+.mcs_done:
+    pop bx
+    pop ax
+    ret
+
+; mouse_xor_cursor: XOR 8x10 white arrow onto B/R/G GVRAM planes at (AX=x, BX=y).
+mouse_xor_cursor:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push es
+
+    ; Compute row byte offset: di = y * 80 + (x >> 3)
+    push ax
+    mov ax, bx
+    mov cx, 80
+    mul cx
+    mov di, ax
+    pop ax
+    mov cx, ax
+    shr ax, 1
+    shr ax, 1
+    shr ax, 1
+    add di, ax                  ; DI = base byte offset
+    and cx, 7                   ; CL = bit shift right (0..7)
+    mov [cs:ms_shift_tmp], cl
+    mov [cs:ms_col_tmp], ax     ; byte column (0..79)
+    mov [cs:ms_row_tmp], bx     ; starting y
+
+    ; XOR 3 planes: 0xA800 (B), 0xB000 (R), 0xB800 (G)
+    mov dx, 0xA800
+.mxc_plane:
+    mov es, dx
+    mov si, ms_arrow_bmp
+    push di
+    push bx
+    mov bx, [cs:ms_row_tmp]
+    mov ch, 10                  ; 10 rows
+.mxc_row:
+    cmp bx, 400
+    jae .mxc_plane_done
+    mov al, [cs:si]
+    xor ah, ah
+    mov cl, [cs:ms_shift_tmp]
+    ; Shift right into AL (hi byte) and AH (spill byte)
+    push bx
+    mov bl, al
+    xor bh, bh
+    xchg bh, bl                 ; BX = pat << 8
+    shr bx, cl
+    xor [es:di], bh
+    cmp word [cs:ms_col_tmp], 79
+    jae .mxc_no_spill
+    xor [es:di + 1], bl
+.mxc_no_spill:
+    pop bx
+    inc si
+    add di, 80
+    inc bx
+    dec ch
+    jnz .mxc_row
+.mxc_plane_done:
+    pop bx
+    pop di
+    add dx, 0x0800
+    cmp dx, 0xC000
+    jb .mxc_plane
+
+    pop es
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+ms_shift_tmp: db 0
+ms_col_tmp:   dw 0
+ms_row_tmp:   dw 0
 
 ; Write 16-byte MCB header at AX:0000: BL=sig ('M'/'Z'), CX=owner, DX=size (paras)
 mcb_write_hdr:
@@ -12872,6 +13021,12 @@ process_config_sys:
     mov di, str_ems_on
     call prefix_eq
     jnc .set_ems_on
+    mov di, str_mouse_off
+    call prefix_eq
+    jnc .set_mouse_off
+    mov di, str_mouse_on
+    call prefix_eq
+    jnc .set_mouse_on
     mov di, str_shell_cmd
     call prefix_eq
     jnc .set_shell_com
@@ -12894,6 +13049,12 @@ process_config_sys:
     jmp .next_line
 .set_ems_on:
     mov byte [cfg_ems], 1
+    jmp .next_line
+.set_mouse_off:
+    mov byte [cfg_mouse], 0
+    jmp .next_line
+.set_mouse_on:
+    mov byte [cfg_mouse], 1
     jmp .next_line
 .set_shell_com:
     mov byte [cfg_shell_com], 1
@@ -14225,7 +14386,8 @@ mcb_next_seg:  dw PSP_SEG + 0x1000 ; right above PSP_SEG + 64 KiB
 mcb_limit_seg: dw 0x9800        ; right below FAT_SEG (9800h)
 mcb_alloc_tab: times (16 * 5) db 0 ; 16 slots: seg(2), paras(2), state(1: 0=empty,1=used,2=freed)
 cfg_xms:     db 1
-cfg_ems:     db 1
+cfg_ems:       db 1
+cfg_mouse:     db 1
 cfg_files:   db 20
 cfg_buffers: db 20
 cfg_pos:     dw 0
@@ -14235,7 +14397,9 @@ fname_autoexec:   db "AUTOEXEC.BAT", 0
 str_xms_off: db "XMS=OFF", 0
 str_xms_on:  db "XMS=ON", 0
 str_ems_off: db "EMS=OFF", 0
-str_ems_on:  db "EMS=ON", 0
+str_ems_on:    db "EMS=ON", 0
+str_mouse_off: db "MOUSE=OFF", 0
+str_mouse_on:  db "MOUSE=ON", 0
 str_shell_cmd: db "SHELL=COMMAND.COM", 0
 fname_command_com: db "COMMAND", 0
 cfg_shell_com: db 0
