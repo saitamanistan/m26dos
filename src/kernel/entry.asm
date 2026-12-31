@@ -270,14 +270,16 @@ int33_handler:
     je .m_set_xrange
     cmp ax, 0x0008
     je .m_set_yrange
+    cmp ax, 0x0009
+    je .m_set_gcursor
     cmp ax, 0x000B
     je .m_motion
     cmp ax, 0x000F
     je .m_iret
     cmp ax, 0x000C
-    je .m_iret
+    je .m_set_cb
     cmp ax, 0x0014
-    je .m_iret
+    je .m_xchg_cb
     cmp ax, 0x0015
     je .m_state_sz
     iret
@@ -303,6 +305,12 @@ int33_handler:
     mov word [cs:ms_btn], 0
     mov word [cs:ms_vis], 0
     mov word [cs:ms_drawn], 0
+    mov word [cs:ms_custom_cur], 0
+    mov word [cs:ms_hot_x], 0
+    mov word [cs:ms_hot_y], 0
+    mov word [cs:ms_cb_mask], 0
+    mov word [cs:ms_cb_off], 0
+    mov word [cs:ms_cb_seg], 0
     mov ax, 0xFFFF              ; mouse driver installed
     mov bx, 2                   ; 2-button mouse
     iret
@@ -361,6 +369,58 @@ int33_handler:
     mov [cs:ms_max_y], dx
     call mouse_clamp
     call mouse_cursor_sync
+    iret
+
+.m_set_gcursor:
+    ; AX=0009h: BX=hot X, CX=hot Y, ES:DX=32 words (16 AND mask + 16 XOR mask)
+    call mouse_cursor_hide
+    push ax
+    push cx
+    push si
+    push di
+    push ds
+    push es
+    mov [cs:ms_hot_x], bx
+    mov [cs:ms_hot_y], cx
+    push es
+    pop ds                      ; DS:SI = caller ES:DX + 32 (XOR mask)
+    mov si, dx
+    add si, 32
+    push cs
+    pop es
+    mov di, ms_cur_xor
+    mov cx, 16
+    rep movsw
+    mov word [cs:ms_custom_cur], 1
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop cx
+    pop ax
+    call mouse_cursor_sync
+    iret
+
+.m_set_cb:
+    ; AX=000Ch: CX=event mask, ES:DX=far callback
+    mov [cs:ms_cb_mask], cx
+    mov [cs:ms_cb_off], dx
+    mov [cs:ms_cb_seg], es
+    iret
+
+.m_xchg_cb:
+    ; AX=0014h: exchange callback; returns old CX=mask, ES:DX=far ptr
+    push ax
+    mov ax, [cs:ms_cb_mask]
+    mov [cs:ms_cb_mask], cx
+    mov cx, ax
+    mov ax, [cs:ms_cb_off]
+    mov [cs:ms_cb_off], dx
+    mov dx, ax
+    mov ax, [cs:ms_cb_seg]
+    mov [cs:ms_cb_seg], es
+    mov es, ax
+    pop ax
     iret
 
 .m_motion:
@@ -501,9 +561,16 @@ ms_dx:      dw 0
 ms_dy:      dw 0
 ms_btn:     dw 0
 ms_vis:     dw 0
-ms_drawn:   dw 0
-ms_drawn_x: dw 0
-ms_drawn_y: dw 0
+ms_drawn:      dw 0
+ms_drawn_x:    dw 0
+ms_drawn_y:    dw 0
+ms_custom_cur: dw 0
+ms_hot_x:      dw 0
+ms_hot_y:      dw 0
+ms_cb_mask:    dw 0
+ms_cb_off:     dw 0
+ms_cb_seg:     dw 0
+ms_cur_xor:    times 16 dw 0
 
 ; 8x10 white arrow cursor bitmap (MSB = leftmost pixel)
 ms_arrow_bmp:
@@ -550,7 +617,7 @@ mouse_cursor_sync:
     pop ax
     ret
 
-; mouse_xor_cursor: XOR 8x10 white arrow onto B/R/G GVRAM planes at (AX=x, BX=y).
+; mouse_xor_cursor: XOR arrow (8x10) or custom 16x16 cursor onto B/R/G GVRAM at (AX=x, BX=y).
 mouse_xor_cursor:
     push ax
     push bx
@@ -560,6 +627,20 @@ mouse_xor_cursor:
     push di
     push es
 
+    ; Apply hotspot offset when using custom cursor
+    cmp word [cs:ms_custom_cur], 0
+    je .mxc_no_hot
+    sub ax, [cs:ms_hot_x]
+    sub bx, [cs:ms_hot_y]
+    cmp ax, 0
+    jge .mxc_hx_ok
+    xor ax, ax
+.mxc_hx_ok:
+    cmp bx, 0
+    jge .mxc_hy_ok
+    xor bx, bx
+.mxc_hy_ok:
+.mxc_no_hot:
     ; Compute row byte offset: di = y * 80 + (x >> 3)
     push ax
     mov ax, bx
@@ -581,10 +662,12 @@ mouse_xor_cursor:
     mov dx, 0xA800
 .mxc_plane:
     mov es, dx
-    mov si, ms_arrow_bmp
     push di
     push bx
     mov bx, [cs:ms_row_tmp]
+    cmp word [cs:ms_custom_cur], 0
+    jne .mxc_custom_plane
+    mov si, ms_arrow_bmp
     mov ch, 10                  ; 10 rows
 .mxc_row:
     cmp bx, 400
@@ -592,7 +675,6 @@ mouse_xor_cursor:
     mov al, [cs:si]
     xor ah, ah
     mov cl, [cs:ms_shift_tmp]
-    ; Shift right into AL (hi byte) and AH (spill byte)
     push bx
     mov bl, al
     xor bh, bh
@@ -609,6 +691,41 @@ mouse_xor_cursor:
     inc bx
     dec ch
     jnz .mxc_row
+    jmp .mxc_plane_done
+.mxc_custom_plane:
+    mov si, ms_cur_xor
+    mov ch, 16                  ; 16 rows
+.mxc_crow:
+    cmp bx, 400
+    jae .mxc_plane_done
+    push bx
+    push dx
+    mov ax, [cs:si]             ; 16-bit big-endian pattern word (MSB left)
+    xor dx, dx                  ; AX:DX = 24-bit shifted mask
+    mov cl, [cs:ms_shift_tmp]
+    test cl, cl
+    jz .mxc_c_nosh
+.mxc_c_sh:
+    shr ax, 1
+    rcr dx, 1
+    dec cl
+    jnz .mxc_c_sh
+.mxc_c_nosh:
+    xor [es:di], ah
+    cmp word [cs:ms_col_tmp], 79
+    jae .mxc_c_done
+    xor [es:di + 1], al
+    cmp word [cs:ms_col_tmp], 78
+    jae .mxc_c_done
+    xor [es:di + 2], dh
+.mxc_c_done:
+    pop dx
+    pop bx
+    add si, 2
+    add di, 80
+    inc bx
+    dec ch
+    jnz .mxc_crow
 .mxc_plane_done:
     pop bx
     pop di

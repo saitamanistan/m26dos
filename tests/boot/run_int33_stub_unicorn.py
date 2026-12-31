@@ -81,6 +81,52 @@ start:
     test al, al
     jnz .fail_hide
 
+    ; Test AX=000Ch (set callback) + AX=0014h (exchange callback)
+    push cs
+    pop es
+    mov ax, 0x000C
+    mov cx, 0x001F
+    mov dx, 0x1234
+    int 0x33
+
+    mov ax, 0x0014
+    mov cx, 0x0003
+    mov dx, 0x5678
+    int 0x33
+    cmp cx, 0x001F
+    jne .fail_cb
+    cmp dx, 0x1234
+    jne .fail_cb
+    mov ax, es
+    mov bx, cs
+    cmp ax, bx
+    jne .fail_cb
+
+    ; Test AX=0009h (custom cursor block: 16-word AND mask + 16-word XOR mask)
+    push cs
+    pop es
+    mov ax, 0x0009
+    mov bx, 0               ; hot X
+    mov cx, 0               ; hot Y
+    mov dx, custom_cur
+    int 0x33
+    mov ax, 0x0004
+    mov cx, 160
+    mov dx, 100
+    int 0x33
+    mov ax, 0x0001
+    int 0x33
+    mov ax, 0xA800
+    mov es, ax
+    mov al, [es:100 * 80 + 20]
+    cmp al, 0xAA
+    jne .fail_cur9
+    mov ax, 0x0002
+    int 0x33
+    mov al, [es:100 * 80 + 20]
+    test al, al
+    jnz .fail_cur9
+
     mov dx, msg_ok
     jmp .out_ok
 .fail_vec:      mov dx, f_vec
@@ -94,6 +140,10 @@ start:
 .fail_move_new: mov dx, f_new
                 jmp .die
 .fail_hide:     mov dx, f_hide
+                jmp .die
+.fail_cb:       mov dx, f_cb
+                jmp .die
+.fail_cur9:     mov dx, f_cur9
 .die:
     mov ah, 0x09
     int 0x21
@@ -105,6 +155,11 @@ start:
     mov ax, 0x4C00
     int 0x21
 
+custom_cur:
+    times 16 dw 0xFFFF      ; screen (AND) mask
+    dw 0xAA00               ; row 0 cursor (XOR) mask
+    times 15 dw 0x0000
+
 msg_ok: db "INT33ON:PASS", 13, 10, "$"
 f_vec:  db "INT33ON:FAIL_VEC", 13, 10, "$"
 f_rst:  db "INT33ON:FAIL_RST", 13, 10, "$"
@@ -112,6 +167,8 @@ f_show: db "INT33ON:FAIL_SHOW", 13, 10, "$"
 f_old:  db "INT33ON:FAIL_OLD", 13, 10, "$"
 f_new:  db "INT33ON:FAIL_NEW", 13, 10, "$"
 f_hide: db "INT33ON:FAIL_HIDE", 13, 10, "$"
+f_cb:   db "INT33ON:FAIL_CB", 13, 10, "$"
+f_cur9: db "INT33ON:FAIL_CUR9", 13, 10, "$"
 """
 
 TEST_OFF_ASM = r"""bits 16
