@@ -1086,11 +1086,14 @@ intdc_handler:
     pop bx
     pop ax
     iret
-; Input: AX = key selector (0=all, 1..20=F1..Shift+F10, 21..31=E0..E10)
+; Input: AX = key selector (0000h/00FFh=all, 1..20=F1..Shift+F10, 21..31=E0..E10)
 ; Output: CF=0, BX=byte offset in fnkey_tbl, CX=word count; or CF=1 if out of range
 .dc_fnkey_range:
     test ax, ax
-    jnz .dc_single
+    jz .dc_all
+    cmp ax, 0x00FF
+    jne .dc_single
+.dc_all:
     xor bx, bx
     mov cx, 193                 ; 386 / 2 words
     clc

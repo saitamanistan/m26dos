@@ -29,16 +29,17 @@ Contract for NEC PC-9800 MS-DOS `INT DCh` function/editing key definition table 
 
 | `CL` | `AX` | `DS:DX` | Behavior |
 |---|---|---|---|
-| `0Ch` | `0000h` | 386 B buffer | Copies the entire 386 B key definition table to `DS:DX` |
+| `0Ch` | `0000h` / `00FFh` | 386 B buffer | Copies the entire 386 B key definition table to `DS:DX` |
 | `0Ch` | `0001h..0014h` (1..20) | 16 B buffer | Copies a single `F1..F10` (`1..10`) or `Shift+F1..F10` (`11..20`) entry (`16 B`, offset `(AX-1)*16`) to `DS:DX` |
 | `0Ch` | `0015h..001Fh` (21..31) | 6 B buffer | Copies a single editing/cursor key entry (`ROLL UP`..`Shift+HOME`, `6 B`, offset `320+(AX-21)*6`) to `DS:DX` |
-| `0Dh` | `0000h` | 386 B buffer | Copies 386 B from `DS:DX` into the entire key definition table |
+| `0Dh` | `0000h` / `00FFh` | 386 B buffer | Copies 386 B from `DS:DX` into the entire key definition table |
 | `0Dh` | `0001h..0014h` (1..20) | 16 B buffer | Copies 16 B from `DS:DX` into the single `F1..F10` / `Shift+F1..F10` entry (leaves all other entries untouched) |
 | `0Dh` | `0015h..001Fh` (21..31) | 6 B buffer | Copies 6 B from `DS:DX` into the single editing/cursor key entry (leaves all other entries untouched) |
 | `0Ch`/`0Dh` | `> 001Fh` | — | Safe no-op (`iret`, table and `DS:DX` preserved) |
 | Other (`0Fh`/`11h`/`12h`, etc.) | — | — | Safe no-op (`iret`, `DS:DX` preserved) |
 
 - Real-application observation (`FD98.COM v3.13`): at startup it saves the full 386 B table with `CL=0Ch, AX=0000h`, then updates individual keys such as `F1` via `CL=0Dh, AX=0001h, DS:DX=<16B buffer>` (e.g. `FE 20 20 20 20 20 4C 00...`). Ignoring `AX` and copying all 386 B overwrites `E0..E10` (including arrow keys) with zeroed memory following the 16 B buffer (m26dos#89).
+- Real-application observation (`VZ.COM 1.60`, pc98-gui MCP trace 2026-12-31): calls `INT DCh CL=0Ch` with **`AX=00FFh`** (full 386 B table selector on PC-98 MS-DOS). Rejecting `AX=00FFh` as out-of-range (`> 31`) broke `VZ.COM 1.60` `F1..F10` and arrow key remapping.
 
 ## 5. `INT 21h` Translation Rules
 
