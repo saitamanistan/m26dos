@@ -27,6 +27,6 @@ Summary of side-by-side checks across BIOS / DOS / emulator combinations (see [m
 | **Layer icons `0`–`F` (GVRAM)** | Displayed inside yellow circles | Displayed (after Graph-LIO `GPUT2` / `INT ADh` fix) | Displayed (after Graph-LIO `GPUT2` / `INT ADh` fix) |
 | **Left labels `U`/`_`/`D`, `A`/`L`/`L`** | Displayed | Displayed (via `GPUT2`) | Displayed (via `GPUT2`) |
 | **Bottom bar `電卓` / `HM/CL`** | Displayed | Displayed (via `GPUT2`) | Displayed (via `GPUT2`) |
-| **Initial mouse cursor** | Displayed | Not shown initially | Not shown initially (`INT 33h` pending in [m26dos#96](https://github.com/saitamanistan/m26dos/issues/96)) |
+| **Initial mouse cursor** | Displayed | Not shown initially | Displayed (built-in `INT 33h` XOR arrow cursor, `2e06647`; toggle via `CONFIG.SYS` `MOUSE=ON/OFF`) |
 
 ¹ On `rev108beta4`, M26BIOS + MS-DOS 6.20 stalled after launching `JW_CAD`; emulator version difference is tracked in [pc98-clean-bios#370](https://github.com/saitamanistan/pc98-clean-bios/issues/370).
