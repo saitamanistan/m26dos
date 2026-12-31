@@ -48,8 +48,18 @@ Contract for NEC PC-9800 MS-DOS `INT DCh` function/editing key definition table 
 - Because the original scancode is kept in `AH` on return, shell history navigation (`↑=3Ah`, `↓=3Dh`) is also preserved.
 - `AH=0Ch` also clears the FIFO.
 
+## 5b. Function Key Bar Display (`Row 24`, `0000:0711h`, `ESC[>1l`/`1h`)
+
+- `0000:0711h` (`0060:0111h`): `0` = hidden, nonzero = shown.
+- `ESC[>1l`: sets `0000:0711h = 01h` and draws `F1..F10` labels on row 24 (`0xA0000 + 24*160`).
+- `ESC[>1h`: sets `0000:0711h = 00h` and clears row 24.
+- `INT DCh CL=0Dh`: if `0000:0711h != 0`, redraws row 24 after updating `fnkey_tbl`.
+- Layout (PC-98 80-column standard): 10 buttons of 6 cells each, attribute `0xE5` (reverse white):
+  - `F1..F5` start at columns `4, 11, 18, 25, 32`
+  - `F6..F10` start at columns `42, 49, 56, 63, 70` (4-cell center gap)
+- Each button reads `fnkey_tbl + k*16`; when byte 0 is `FEh`, bytes `1..5` are rendered (ANK/half-width katakana as 1 cell; Shift_JIS kanji converted to PC-98 JIS as 2 cells) and padded to 6 cells with spaces.
+
 ## 6. `UNVERIFIED`
 
 - Detailed return contracts for `INT DCh CL=0Fh` / `11h` / `12h`.
-- Rendering of `FEh` labels on the function key row (line 25, linked with `0000:0711h`).
 - Initial default escape sequences for `ROLL UP`/`ROLL DN`/`F1..F10` (currently `↑=0Bh, ↓=0Ah, →=0Ch, ←=08h` are used as defaults, and applications can overwrite them via `CL=0Dh`).

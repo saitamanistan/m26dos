@@ -103,7 +103,7 @@ kernel_body:
     mov [es:0xDC * 4 + 2], cs
 
     ; Initialize PC-98 DOS CON work area (0000:0711h..071Ch) safely below PSP_SEG=0080h
-    mov byte [es:0x0711], 0x00  ; function key line hidden
+    mov byte [es:0x0711], 0x01  ; function key line visible (PC-98 default)
     mov byte [es:0x0712], 0x18  ; 25 rows - 1 (24)
     mov byte [es:0x071C], 0xE1  ; default white text attribute
 
@@ -1077,6 +1077,13 @@ intdc_handler:
     mov di, fnkey_tbl
     add di, bx
     rep movsw
+    push ds
+    xor ax, ax
+    mov ds, ax
+    cmp byte [0x0711], 0
+    pop ds
+    je .set_done
+    call draw_fnkey_bar
 .set_done:
     pop es
     pop ds
@@ -1121,6 +1128,163 @@ intdc_handler:
     ret
 .dc_oob:
     stc
+    ret
+
+; Clear row 24 (function key line) to blank white (attr 0xE1)
+clear_fnkey_bar:
+    push ax
+    push cx
+    push di
+    push es
+    cld
+    mov ax, TVRAM_CHAR
+    mov es, ax
+    mov di, 24 * 160
+    mov ax, 0x0020
+    mov cx, 80
+    rep stosw
+    mov ax, TVRAM_ATTR
+    mov es, ax
+    mov di, 24 * 160
+    mov ax, 0x00E1
+    mov cx, 80
+    rep stosw
+    pop es
+    pop di
+    pop cx
+    pop ax
+    ret
+
+; Render F1..F10 FEh+5B labels from fnkey_tbl onto row 24 (attr 0xE5 reverse white)
+; Layout: F1..F5 at cols 4,11,18,25,32; F6..F10 at cols 42,49,56,63,70 (6 cells each)
+draw_fnkey_bar:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push ds
+    push es
+    call clear_fnkey_bar
+    push cs
+    pop ds
+    cld
+    xor bx, bx                  ; key index 0..9
+.fk_loop:
+    mov si, bx
+    mov cl, 4
+    shl si, cl
+    add si, fnkey_tbl
+    cmp byte [si], 0xFE
+    jne .fk_next
+    ; compute col = (bx < 5) ? (4 + bx*7) : (42 + (bx-5)*7)
+    mov ax, bx
+    cmp ax, 5
+    jb .fk_left
+    sub ax, 5
+    mov dl, 7
+    mul dl
+    add ax, 42
+    jmp .fk_col_ok
+.fk_left:
+    mov dl, 7
+    mul dl
+    add ax, 4
+.fk_col_ok:
+    shl ax, 1
+    add ax, 24 * 160
+    mov di, ax                  ; DI = TVRAM byte offset for button start
+    ; fill 6-cell button background (spaces + attr 0xE5)
+    push di
+    mov ax, TVRAM_CHAR
+    mov es, ax
+    mov ax, 0x0020
+    mov cx, 6
+    rep stosw
+    pop di
+    push di
+    mov ax, TVRAM_ATTR
+    mov es, ax
+    mov ax, 0x00E5
+    mov cx, 6
+    rep stosw
+    pop di
+    mov ax, TVRAM_CHAR
+    mov es, ax
+    inc si                      ; point to 5-byte label
+    mov ch, 5                   ; remaining label bytes
+    mov cl, 6                   ; remaining display cells
+.fk_ch:
+    test ch, ch
+    jz .fk_next
+    test cl, cl
+    jz .fk_next
+    lodsb
+    dec ch
+    ; Check Shift_JIS lead byte (81h..9Fh or E0h..FCh)
+    cmp al, 0x81
+    jb .fk_ank
+    cmp al, 0x9F
+    jbe .fk_sjis
+    cmp al, 0xE0
+    jb .fk_ank
+    cmp al, 0xFC
+    ja .fk_ank
+.fk_sjis:
+    test ch, ch
+    jz .fk_ank
+    cmp cl, 2
+    jb .fk_next
+    mov ah, al
+    lodsb
+    dec ch
+    cmp ah, 0x9F
+    jbe .fk_hi_lo
+    sub ah, 0xB1
+    jmp .fk_hi_m
+.fk_hi_lo:
+    sub ah, 0x71
+.fk_hi_m:
+    shl ah, 1
+    inc ah
+    cmp al, 0x9F
+    jae .fk_tr_hi
+    cmp al, 0x80
+    jae .fk_tr_mid
+    sub al, 0x1F
+    jmp .fk_tr_ok
+.fk_tr_mid:
+    sub al, 0x20
+    jmp .fk_tr_ok
+.fk_tr_hi:
+    inc ah
+    sub al, 0x7E
+.fk_tr_ok:
+    sub ah, 0x20
+    xchg al, ah                 ; AL = JIS hi - 20h, AH = JIS lo
+    stosw
+    or al, 0x80                 ; right half of full-width kanji
+    stosw
+    sub cl, 2
+    jmp .fk_ch
+.fk_ank:
+    xor ah, ah
+    stosw
+    dec cl
+    jmp .fk_ch
+.fk_next:
+    inc bx
+    cmp bx, 10
+    jb .fk_loop
+    pop es
+    pop ds
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
     ret
 
 int29_handler:
@@ -8058,13 +8222,39 @@ con_putc:
     mov [esc_csi_p1 + bx], al
     jmp .done_no_sync
 .csi_priv_gt:
-    ; PC-98 private modes: ESC[>5h hides cursor, ESC[>5l shows cursor.
+    ; PC-98 private modes:
+    ;   ESC[>1h hides function key bar, ESC[>1l shows function key bar
+    ;   ESC[>5h hides cursor, ESC[>5l shows cursor
+    cmp byte [esc_csi_p1], 1
+    je .csi_fnkey_mode
     cmp byte [esc_csi_p1], 5
     jne .done_no_sync
     cmp al, 'h'
     je .csi_cur_off
     cmp al, 'l'
     je .csi_cur_on
+    jmp .done_no_sync
+.csi_fnkey_mode:
+    cmp al, 'h'
+    je .csi_fk_off
+    cmp al, 'l'
+    je .csi_fk_on
+    jmp .done_no_sync
+.csi_fk_off:
+    push ds
+    xor ax, ax
+    mov ds, ax
+    mov byte [0x0711], 0x00
+    pop ds
+    call clear_fnkey_bar
+    jmp .done_no_sync
+.csi_fk_on:
+    push ds
+    xor ax, ax
+    mov ds, ax
+    mov byte [0x0711], 0x01
+    pop ds
+    call draw_fnkey_bar
     jmp .done_no_sync
 .csi_cur_off:
     mov ax, 0x1200              ; PC-98 INT 18h AH=12h: cursor OFF
