@@ -111,20 +111,27 @@ def build_kbdchk_com() -> bytes:
         0xB8, 0x1C, 0x00,
         0xB1, 0x0C, 0xBA, 0x20, 0x05, 0xCD, 0xDC,
         0xA0, 0x20, 0x05, 0xA2, 0x22, 0x08,
-        # AX=00FFh full-table get (VZ.COM 1.60): CL=0Ch -> 0x0600, check E7 (0x076A) -> [0823]
-        0xC6, 0x06, 0x6A, 0x07, 0x00,
+        # AX=00FFh extended 546B table get (VZ.COM 1.60): CL=0Ch -> 0x0600, check E7 DOWN at +480+42=0x020A (0x080A? No, use 0x0900)
+        # Note: result slots are at 0x0800..0x082F, so put 546B buffer at 0x0900..0x0B21.
+        0xC6, 0x06, 0x0A, 0x0B, 0x00,  # clear 0x0900 + 522 = 0x0B0A (E7 DOWN)
         0xB8, 0xFF, 0x00,
-        0xB1, 0x0C, 0xBA, 0x00, 0x06, 0xCD, 0xDC,
-        0xA0, 0x6A, 0x07, 0xA2, 0x23, 0x08,
-        # AX=00FFh full-table set: patch F2 (0x0610) = 0x5A, set AX=00FFh, read back F2 via AX=2 -> [0824]
-        0xC6, 0x06, 0x10, 0x06, 0x5A,
-        0xC6, 0x06, 0x11, 0x06, 0x00,
+        0xB1, 0x0C, 0xBA, 0x00, 0x09, 0xCD, 0xDC,
+        0xA0, 0x0A, 0x0B, 0xA2, 0x23, 0x08,  # expect 0x0A
+        # AX=00FFh extended 546B table set: patch F2 (0x0910) = 0x5A, put dummy 0xB0 at 0x0A64 (Shift+F6+36),
+        # keep E7 DOWN (0x0B0A) = 0x0A, set AX=00FFh, read back F2 via AX=2 -> [0824], E7 DOWN via AX=28 -> [0825]
+        0xC6, 0x06, 0x10, 0x09, 0x5A,
+        0xC6, 0x06, 0x11, 0x09, 0x00,
+        0xC6, 0x06, 0x64, 0x0A, 0xB0,
         0xB8, 0xFF, 0x00,
-        0xB1, 0x0D, 0xBA, 0x00, 0x06, 0xCD, 0xDC,
+        0xB1, 0x0D, 0xBA, 0x00, 0x09, 0xCD, 0xDC,
         0xC6, 0x06, 0x30, 0x05, 0x00,
         0xB8, 0x02, 0x00,
         0xB1, 0x0C, 0xBA, 0x30, 0x05, 0xCD, 0xDC,
         0xA0, 0x30, 0x05, 0xA2, 0x24, 0x08,
+        0xC6, 0x06, 0x30, 0x05, 0x00,
+        0xB8, 0x1C, 0x00,
+        0xB1, 0x0C, 0xBA, 0x30, 0x05, 0xCD, 0xDC,
+        0xA0, 0x30, 0x05, 0xA2, 0x25, 0x08,
         # Magic 0xD00D + exit
         0xC7, 0x06, 0x08, 0x08, 0x0D, 0xD0,
         0xB8, 0x00, 0x4C, 0xCD, 0x21,
@@ -229,6 +236,16 @@ def main():
         )
         assert ok, "prompt not reached"
 
+        # 0) Verify row-24 function key bar renders 10 blank 6-cell 0xE5 buttons at boot
+        fk_cols = [4, 11, 18, 25, 32, 42, 49, 56, 63, 70]
+        attr_row24 = machine.uc.mem_read(0xA2000 + 24 * 160, 160)
+        for idx, col in enumerate(fk_cols):
+            for c_off in range(6):
+                a = attr_row24[(col + c_off) * 2]
+                assert a == 0xE5, f"boot fnkey F{idx+1} col {col+c_off}: expected attr 0xE5, got {a:#04x}"
+        assert attr_row24[0] == 0xE1, f"boot fnkey gap col 0: expected 0xE1, got {attr_row24[0]:#04x}"
+        assert attr_row24[39 * 2] == 0xE1, f"boot fnkey center gap col 39: expected 0xE1, got {attr_row24[39*2]:#04x}"
+
         # 1) Shell BS editing: "EX<BS>CHO kb-ok\r" -> prints "kb-ok"
         send_text(machine, bios_harness, "EX\x08CHO kb-ok\r")
         text, _, ok = run_until(
@@ -272,9 +289,9 @@ def main():
         assert ok, "KBDCHK did not return to prompt"
 
         raw = machine.uc.mem_read(0x00800 + 0x0800, 16)
-        raw2 = machine.uc.mem_read(0x00800 + 0x0820, 5)
-        f1_single, dn_after_f1, dn_get, ff_get_dn, ff_set_f2 = (
-            raw2[0], raw2[1], raw2[2], raw2[3], raw2[4]
+        raw2 = machine.uc.mem_read(0x00800 + 0x0820, 6)
+        f1_single, dn_after_f1, dn_get, ff_get_dn, ff_set_f2, ff_set_dn = (
+            raw2[0], raw2[1], raw2[2], raw2[3], raw2[4], raw2[5]
         )
         st0b, zf06, c07, c01, act, b0, b1, b2, magic, up, dn, f1a, f1b, rua, rub = struct.unpack(
             "<BBBBBBBBHBBBBBB", raw
@@ -296,6 +313,7 @@ def main():
             ("dc_single_get_dn_0A", dn_get == 0x0A, f"{dn_get:#04x}"),
             ("dc_ax00ff_get_dn_0A", ff_get_dn == 0x0A, f"{ff_get_dn:#04x}"),
             ("dc_ax00ff_set_f2_5A", ff_set_f2 == 0x5A, f"{ff_set_f2:#04x}"),
+            ("dc_ax00ff_set_dn_0A", ff_set_dn == 0x0A, f"{ff_set_dn:#04x}"),
         ]
         failed = [c for c in checks if not c[1]]
         for name, ok_c, val in checks:

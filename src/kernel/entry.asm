@@ -1040,6 +1040,8 @@ intdc_handler:
     push di
     push ds
     push es
+    test ax, ax
+    jz .get_legacy
     call .dc_fnkey_range
     jc .get_done
     cld
@@ -1050,6 +1052,24 @@ intdc_handler:
     pop ds
     mov si, fnkey_tbl
     add si, bx
+    rep movsw
+    jmp .get_done
+.get_legacy:
+    ; AX=0000h: legacy 386B layout (F1..F10 160B, Shift+F1..F10 160B, E0..E10 66B)
+    cld
+    push ds
+    pop es
+    mov di, dx
+    push cs
+    pop ds
+    mov si, fnkey_tbl
+    mov cx, 80                  ; F1..F10 (160B)
+    rep movsw
+    mov si, fnkey_tbl + 240
+    mov cx, 80                  ; Shift+F1..F10 (160B)
+    rep movsw
+    mov si, fnkey_tbl + 480
+    mov cx, 33                  ; E0..E10 (66B)
     rep movsw
 .get_done:
     pop es
@@ -1068,6 +1088,8 @@ intdc_handler:
     push di
     push ds
     push es
+    test ax, ax
+    jz .set_legacy
     call .dc_fnkey_range
     jc .set_done
     cld
@@ -1077,6 +1099,22 @@ intdc_handler:
     mov di, fnkey_tbl
     add di, bx
     rep movsw
+    jmp .set_redraw
+.set_legacy:
+    cld
+    mov si, dx
+    push cs
+    pop es
+    mov di, fnkey_tbl
+    mov cx, 80                  ; F1..F10 (160B)
+    rep movsw
+    mov di, fnkey_tbl + 240
+    mov cx, 80                  ; Shift+F1..F10 (160B)
+    rep movsw
+    mov di, fnkey_tbl + 480
+    mov cx, 33                  ; E0..E10 (66B)
+    rep movsw
+.set_redraw:
     push ds
     xor ax, ax
     mov ds, ax
@@ -1093,25 +1131,33 @@ intdc_handler:
     pop bx
     pop ax
     iret
-; Input: AX = key selector (0000h/00FFh=all, 1..20=F1..Shift+F10, 21..31=E0..E10)
+; Input: AX = key selector (00FFh=all 546B, 1..20=F1..Shift+F10, 21..31=E0..E10)
 ; Output: CF=0, BX=byte offset in fnkey_tbl, CX=word count; or CF=1 if out of range
 .dc_fnkey_range:
-    test ax, ax
-    jz .dc_all
     cmp ax, 0x00FF
     jne .dc_single
-.dc_all:
     xor bx, bx
-    mov cx, 193                 ; 386 / 2 words
+    mov cx, 273                 ; 546 / 2 words (15*16 + 15*16 + 11*6)
     clc
     ret
 .dc_single:
-    cmp ax, 20
-    ja .dc_edit
-    dec ax                      ; 0..19
+    cmp ax, 10
+    ja .dc_shift_f
+    dec ax                      ; 0..9
     mov bx, ax
     mov cl, 4
     shl bx, cl                  ; offset = (AX-1) * 16
+    mov cx, 8                   ; 16 / 2 words
+    clc
+    ret
+.dc_shift_f:
+    cmp ax, 20
+    ja .dc_edit
+    sub ax, 11                  ; 0..9
+    mov bx, ax
+    mov cl, 4
+    shl bx, cl
+    add bx, 240                 ; offset = 240 + (AX-11) * 16
     mov cx, 8                   ; 16 / 2 words
     clc
     ret
@@ -1121,7 +1167,7 @@ intdc_handler:
     sub ax, 21                  ; 0..10
     mov bl, 6
     mul bl                      ; AX = (AX-21) * 6
-    add ax, 320
+    add ax, 480
     mov bx, ax
     mov cx, 3                   ; 6 / 2 words
     clc
@@ -1180,7 +1226,7 @@ draw_fnkey_bar:
     and al, 0x01
     mov [last_fk_shift], al
     jz .fk_base_ok
-    mov dx, 160
+    mov dx, 240
 .fk_base_ok:
     xor bx, bx                  ; key index 0..9
 .fk_loop:
@@ -1189,8 +1235,6 @@ draw_fnkey_bar:
     shl si, cl
     add si, fnkey_tbl
     add si, dx
-    cmp byte [si], 0xFE
-    jne .fk_next
     ; compute col = (bx < 5) ? (4 + bx*7) : (42 + (bx-5)*7)
     mov ax, bx
     cmp ax, 5
@@ -1223,6 +1267,8 @@ draw_fnkey_bar:
     mov cx, 6
     rep stosw
     pop di
+    cmp byte [si], 0xFE
+    jne .fk_next
     mov ax, TVRAM_CHAR
     mov es, ax
     inc si                      ; point to 5-byte label
@@ -7939,7 +7985,7 @@ kbd_expand_scancode:
     mov cx, 16
     jmp .check_label
 .chk_shift_f:
-    ; Shift+F1..F10: 82h..8Bh -> offset 160 + (bl-82h)*16, len 16
+    ; Shift+F1..F10: 82h..8Bh -> offset 240 + (bl-82h)*16, len 16
     cmp bl, 0x82
     jb .chk_edit
     cmp bl, 0x8B
@@ -7948,12 +7994,12 @@ kbd_expand_scancode:
     xor bh, bh
     mov cl, 4
     shl bx, cl
-    mov si, fnkey_tbl + 160
+    mov si, fnkey_tbl + 240
     add si, bx
     mov cx, 16
     jmp .check_label
 .chk_edit:
-    ; Editing / arrow keys: 36h..3Fh -> offset 320 + (bl-36h)*6, len 6
+    ; Editing / arrow keys: 36h..3Fh -> offset 480 + (bl-36h)*6, len 6
     cmp bl, 0x36
     jb .chk_e10
     cmp bl, 0x3F
@@ -7961,14 +8007,14 @@ kbd_expand_scancode:
     sub bl, 0x36
     mov al, 6
     mul bl
-    mov si, fnkey_tbl + 320
+    mov si, fnkey_tbl + 480
     add si, ax
     mov cx, 6
     jmp .copy_seq
 .chk_e10:
     cmp bl, 0xAE
     jne .unmapped
-    mov si, fnkey_tbl + 320 + 60
+    mov si, fnkey_tbl + 480 + 60
     mov cx, 6
     jmp .copy_seq
 .check_label:
@@ -8065,6 +8111,14 @@ clear_screen:
 
     mov byte [cur_row], 0
     mov byte [cur_col], 0
+    push ds
+    xor ax, ax
+    mov ds, ax
+    cmp byte [0x0711], 0
+    pop ds
+    je .cs_no_fk
+    call draw_fnkey_bar
+.cs_no_fk:
     call init_hw_cursor
     call update_hw_cursor
 
@@ -8104,18 +8158,27 @@ update_hw_cursor:
 
 scroll_up:
     push ax
+    push bx
     push cx
     push si
     push di
     push ds
     push es
 
+    ; Preserve row 24 when function key bar is visible (0000:0711 != 0)
+    xor ax, ax
+    mov ds, ax
+    mov bx, SCREEN_COLS * (SCREEN_ROWS - 1)
+    cmp byte [0x0711], 0
+    je .su_rows_ok
+    mov bx, SCREEN_COLS * (SCREEN_ROWS - 2)
+.su_rows_ok:
     mov ax, TVRAM_CHAR
     mov ds, ax
     mov es, ax
     mov si, SCREEN_COLS * 2
     xor di, di
-    mov cx, SCREEN_COLS * (SCREEN_ROWS - 1)
+    mov cx, bx
     rep movsw
     mov ax, 0x0020
     mov cx, SCREEN_COLS
@@ -8126,7 +8189,7 @@ scroll_up:
     mov es, ax
     mov si, SCREEN_COLS * 2
     xor di, di
-    mov cx, SCREEN_COLS * (SCREEN_ROWS - 1)
+    mov cx, bx
     rep movsw
     mov ax, ATTR_WHITE
     mov cx, SCREEN_COLS
@@ -8137,6 +8200,7 @@ scroll_up:
     pop di
     pop si
     pop cx
+    pop bx
     pop ax
     ret
 
@@ -8507,12 +8571,22 @@ con_putc:
     jb .kj_pos_ok
     mov byte [cur_col], 0
     inc byte [cur_row]
-    cmp byte [cur_row], SCREEN_ROWS
+    push ds
+    xor bx, bx
+    mov ds, bx
+    mov bl, SCREEN_ROWS
+    cmp byte [0x0711], 0
+    pop ds
+    je .kj_lim_ok
+    dec bl
+.kj_lim_ok:
+    cmp byte [cur_row], bl
     jb .kj_pos_ok
     push dx
     call scroll_up
     pop dx
-    mov byte [cur_row], SCREEN_ROWS - 1
+    dec bl
+    mov [cur_row], bl
 .kj_pos_ok:
     call calc_vram_di
     mov bx, TVRAM_CHAR
@@ -8542,10 +8616,20 @@ con_putc:
     inc byte [cur_row]
 
 .check_scroll:
-    cmp byte [cur_row], SCREEN_ROWS
+    push ds
+    xor bx, bx
+    mov ds, bx
+    mov bl, SCREEN_ROWS
+    cmp byte [0x0711], 0
+    pop ds
+    je .cs_lim_ok
+    dec bl
+.cs_lim_ok:
+    cmp byte [cur_row], bl
     jb .sync
     call scroll_up
-    mov byte [cur_row], SCREEN_ROWS - 1
+    dec bl
+    mov [cur_row], bl
 
 .sync:
     call update_hw_cursor
@@ -14998,13 +15082,13 @@ path_drv_switched: db 0
 kbd_seq_pos: db 0
 kbd_seq_len: db 0
 kbd_seq_buf: times 16 db 0
-; PC-98 INT DCh 386-byte function/editing key table (SPEC-0029):
-;   0..159   : F1..F10 (10 x 16B)
-;   160..319 : Shift+F1..F10 (10 x 16B)
-;   320..385 : ROLL UP, ROLL DN, INS, DEL, UP, LEFT, RIGHT, DOWN, HOME, HELP, SH+HOME (11 x 6B)
+; PC-98 INT DCh 546-byte extended function/editing key table (SPEC-0029):
+;   0..239   : F1..F15 (15 x 16B)
+;   240..479 : Shift+F1..F15 (15 x 16B)
+;   480..545 : ROLL UP, ROLL DN, INS, DEL, UP, LEFT, RIGHT, DOWN, HOME, HELP, SH+HOME (11 x 6B)
 last_fk_shift: db 0
 fnkey_tbl:
-    times 320 db 0
+    times 480 db 0
     db 0,0,0,0,0,0              ; E0 ROLL UP (36h)
     db 0,0,0,0,0,0              ; E1 ROLL DN (37h)
     db 0,0,0,0,0,0              ; E2 INS     (38h)
@@ -15095,13 +15179,19 @@ file_rem:    dw 0
 type_rem_hi: dw 0
 exec_seg:    dw 0
 
-msg_banner:  db "m26dos 0.1.1 - clean-room PC-98 DOS", 0x0D, 0x0A, '$'
+%ifdef USE_VERSION_INC
+%include "build/version.inc"
+%endif
+%ifndef M26DOS_VER
+%define M26DOS_VER "0.1.3"
+%endif
+msg_banner:  db "m26dos ", M26DOS_VER, " - clean-room PC-98 DOS", 0x0D, 0x0A, '$'
 msg_hma:     db "Kernel: HMA (FFFF:0010)", '$'
 msg_top:     db "Kernel: TOP (9000:0010)", '$'
 msg_free_pre: db " | Free conv: ", '$'
 msg_free_suf: db " KB", 0x0D, 0x0A, '$'
 msg_prompt:  db "A:\>", '$'
-msg_ver:     db "m26dos 0.1.1 (MS-DOS 3.30 compatible core)", 0x0D, 0x0A, '$'
+msg_ver:     db "m26dos ", M26DOS_VER, " (MS-DOS 3.30 compatible core)", 0x0D, 0x0A, '$'
 msg_dir_hdr: db "Directory of A:\", 0x0D, 0x0A, '$'
 msg_dir_hdr_np: db "Directory of ", '$'
 msg_dir_files:  db " file(s) ", '$'

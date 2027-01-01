@@ -534,7 +534,13 @@ print_u16:
     loop .pr
     ret
 
-msg_cmd_banner: db "m26dos COMMAND.COM 0.1.1", 0x0D, 0x0A, "$"
+%ifdef USE_VERSION_INC
+%include "build/version.inc"
+%endif
+%ifndef M26DOS_VER
+%define M26DOS_VER "0.1.3"
+%endif
+msg_cmd_banner: db "m26dos COMMAND.COM ", M26DOS_VER, 0x0D, 0x0A, "$"
 msg_prompt:
 prompt_drv:     db "A:\$"
 msg_crlf:       db 0x0D, 0x0A, "$"

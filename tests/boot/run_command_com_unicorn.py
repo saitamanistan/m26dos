@@ -82,7 +82,7 @@ def main() -> int:
 
     # Launch standalone COMMAND.COM
     send_text(m, bios_harness, "command\r")
-    text, ok = run_until(m, bios_harness, lambda t: "m26dos COMMAND.COM 0.1.1" in t and t.count(PROMPT) >= 2)
+    text, ok = run_until(m, bios_harness, lambda t: "m26dos COMMAND.COM 0.1.3" in t and t.count(PROMPT) >= 2)
     assert ok, f"COMMAND.COM did not start:\n{text}"
 
     send_text(m, bios_harness, "echo cmd-hello\r")

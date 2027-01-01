@@ -20,13 +20,28 @@ DEFAULT_DISK_TOOL = Path(
 ) / "pc98-disk"
 
 
+def write_version_inc(build_dir: Path) -> str:
+    try:
+        tag = subprocess.check_output(
+            ["git", "describe", "--tags", "--abbrev=0"],
+            cwd=ROOT,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        ver = tag[1:] if tag.startswith("v") else tag
+    except Exception:
+        ver = "0.1.3"
+    (build_dir / "version.inc").write_text(f'%define M26DOS_VER "{ver}"\n', encoding="utf-8")
+    return ver
+
+
 def run_nasm(src: Path, dst: Path) -> None:
     if shutil.which("nasm"):
-        cmd = ["nasm", "-f", "bin", str(src), "-o", str(dst)]
+        cmd = ["nasm", "-f", "bin", "-DUSE_VERSION_INC", str(src), "-o", str(dst)]
     elif shutil.which("wsl"):
         src_rel = src.relative_to(ROOT).as_posix()
         dst_rel = dst.relative_to(ROOT).as_posix()
-        cmd = ["wsl", "nasm", "-f", "bin", src_rel, "-o", dst_rel]
+        cmd = ["wsl", "nasm", "-f", "bin", "-DUSE_VERSION_INC", src_rel, "-o", dst_rel]
     else:
         raise RuntimeError("nasm not found (neither native nor via wsl)")
     subprocess.run(cmd, cwd=ROOT, check=True)
@@ -76,6 +91,7 @@ def main() -> int:
     kernel_bin = build_dir / "KERNEL.SYS"
     cmd_bin = build_dir / "COMMAND.COM"
 
+    write_version_inc(build_dir)
     run_nasm(ROOT / "src" / "boot" / "hd_ipl.asm", hd_ipl_bin)
     run_nasm(ROOT / "src" / "kernel" / "entry.asm", kernel_bin)
     run_nasm(ROOT / "src" / "shell" / "command.asm", cmd_bin)
