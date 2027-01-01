@@ -2629,38 +2629,29 @@ int21_handler:
     call is_cur_fat16
     je .fn36_fat16
 
-    ; FAT12 (2HD FDD: spc=1, bps=1024, total_clusters=1221)
+    ; FAT12 (FDD: dynamic geometry from fdd_* BPB; 1.2MB 2HD / 1.44MB / 2DD)
     mov ax, FAT_SEG
     mov es, ax
     xor bx, bx                  ; free cluster count
     mov cx, 2                   ; start cluster 2
+    mov di, [fdd_max_cl]        ; upper bound (exclusive)
 .fn36_loop:
-    cmp cx, 1223                ; 2 + 1221
+    cmp cx, di
     jae .fn36_done_fdd
-    mov si, cx
-    shr si, 1
-    add si, cx
-    mov dx, [es:si]
-    test cx, 1
-    jz .fn36_even
-    push cx
-    mov cl, 4
-    shr dx, cl
-    pop cx
-    jmp .fn36_chk
-.fn36_even:
-    and dx, 0x0FFF
-.fn36_chk:
-    test dx, dx
+    mov ax, cx
+    call next_fat12_cluster
+    test ax, ax
     jnz .fn36_used
     inc bx
 .fn36_used:
     inc cx
     jmp .fn36_loop
 .fn36_done_fdd:
-    mov ax, 1                   ; sectors per cluster
-    mov cx, 1024                ; bytes per sector
-    mov dx, 1221                ; total data clusters
+    xor ah, ah
+    mov al, [fdd_spc]           ; sectors per cluster
+    mov cx, [fdd_bps]           ; bytes per sector
+    mov dx, [fdd_max_cl]
+    sub dx, 2                   ; total data clusters
     jmp .fn36_out
 
 .fn36_fat16:
@@ -6409,11 +6400,12 @@ int21_handler:
     mov bx, media_id_hdd
     iret
 .fn1b_fdd:
-    ; 2HD FDD (A: when booted from FD, or B:)
-    mov al, 1
-    mov cx, 1024
-    mov dx, 1221
-    mov bx, media_id_byte
+    ; 3-mode FDD (1.2MB 2HD / 1.44MB / 2DD)
+    mov al, [cs:fdd_spc]
+    mov cx, [cs:fdd_bps]
+    mov dx, [cs:fdd_max_cl]
+    sub dx, 2
+    mov bx, fdd_media
     iret
 .fn1b_bad:
     mov al, 0xFF
@@ -10083,13 +10075,41 @@ load_fat_and_root:
     call sync_hdd_for_cur
     call is_cur_hdd
     je .reload_hdd
-    mov ax, 1                   ; FAT1: LBA 1..2
-    mov cx, 2
+    ; FDD: probe 3-mode media geometry (1.2MB 2HD / 1.44MB / 2DD) from BPB
+    call fdd_probe_cur
+    jc .err
+    mov word [cs:fdd_fat_cached], 0xFFFF
+    mov byte [cs:fdd_fat_dirty], 0
+    ; Load full FAT when it fits in FAT_SEG (2048B: <=2x1024B or <=4x512B),
+    ; otherwise use on-demand 2-sector sliding window in next/set_fat12_cluster.
+    cmp word [cs:fdd_bps], 1024
+    je .fdd_chk_f1024
+    cmp word [cs:fdd_fat_secs], 4
+    ja .fdd_load_root
+    jmp .fdd_load_fat
+.fdd_chk_f1024:
+    cmp word [cs:fdd_fat_secs], 2
+    ja .fdd_load_root
+.fdd_load_fat:
+    mov ax, [cs:fdd_fat_lba]
+    mov cx, [cs:fdd_fat_secs]
     mov dx, FAT_SEG
     call fd_read_sectors
     jc .err
-    mov ax, 5                   ; Root dir: LBA 5..10
+.fdd_load_root:
+    mov ax, [cs:fdd_root_lba]
+    mov cx, [cs:fdd_root_secs]
+    cmp word [cs:fdd_bps], 1024
+    je .fdd_rcap_1024
+    cmp cx, 12                  ; ROOT_SEG = 6144B = 12 x 512B
+    jbe .fdd_rcap_ok
+    mov cx, 12
+    jmp .fdd_rcap_ok
+.fdd_rcap_1024:
+    cmp cx, 6                   ; ROOT_SEG = 6144B = 6 x 1024B
+    jbe .fdd_rcap_ok
     mov cx, 6
+.fdd_rcap_ok:
     mov dx, ROOT_SEG
     call fd_read_sectors
     jc .err
@@ -11054,6 +11074,8 @@ next_fat12_cluster:
     mov es, dx
     call is_cur_fat16
     je .fat16
+    call is_fdd_fat_windowed
+    je .fdd_win
     mov bx, ax
     shr bx, 1
     add bx, ax
@@ -11065,6 +11087,24 @@ next_fat12_cluster:
     jmp .out
 .even:
     and dx, 0x0FFF
+    jmp .out
+.fdd_win:
+    ; Byte offset = ax * 3 / 2; load 2-sector (1024B) window at FAT_SEG
+    mov bx, ax
+    shr bx, 1
+    add bx, ax
+    push bx                     ; save byte offset
+    mov cl, 9
+    shr bx, cl                  ; BX = starting 512B FAT sector index
+    call load_fdd_fat_win
+    pop bx
+    jc .f16_err
+    and bx, 0x01FF
+    mov dx, [es:bx]
+    test ax, 1
+    jz .even
+    mov cl, 4
+    shr dx, cl
     jmp .out
 .fat16:
     mov bx, ax
@@ -11878,7 +11918,7 @@ try_exec_exe:
     ret
 
 ; fd_write_sectors: AX=LBA, CX=count, DX=src_seg
-;   FDD 2HD: spt=8, heads=2, N=3, 1024B/sector
+;   FDD 3-mode: dynamic fdd_spt / fdd_heads / fdd_n / fdd_bps_shift / fdd_para_shift
 ;   HDD IDE: LBA form (AL=00h, AH=05h), part_lba+AX, 512B/sector (SPEC-0030)
 fd_write_sectors:
     mov word [tmp_cache_cl], 0
@@ -11899,12 +11939,12 @@ fd_write_sectors:
     jz .ok
     mov ax, di
     xor dx, dx
-    mov bx, 8
-    div bx                      ; AX=track, DX=sec0 (0..7)
+    mov bx, [cs:fdd_spt]
+    div bx                      ; AX=track, DX=sec0 (0..spt-1)
     mov bl, dl
     inc bl                      ; BL = sector (1-based)
-    ; chunk = min(SI, 8 - sec0) sectors within the current track
-    mov cx, 8
+    ; chunk = min(SI, spt - sec0) sectors within the current track
+    mov cx, [cs:fdd_spt]
     sub cx, dx
     cmp cx, si
     jbe .w_chunk_ok
@@ -11912,7 +11952,7 @@ fd_write_sectors:
 .w_chunk_ok:
     push cx                     ; save chunk sector count
     xor dx, dx
-    mov bp, 2
+    mov bp, [cs:fdd_heads]
     div bp                      ; AX=cyl, DX=head
     mov cl, al                  ; CL=cyl
     mov dh, dl                  ; DH=head
@@ -11921,10 +11961,10 @@ fd_write_sectors:
     push bx
     mov cl, al                  ; keep CL=cyl (save/restore around shift)
     push cx
-    mov cl, 10
-    shl bx, cl                  ; BX = chunk * 1024 bytes
+    mov cl, [cs:fdd_bps_shift]
+    shl bx, cl                  ; BX = chunk * bps
     pop cx
-    mov ch, 3                   ; 1024B/sector
+    mov ch, [cs:fdd_n]          ; N=3 (1024B) or N=2 (512B)
     call get_int1b_dev
     mov ah, 0x55                ; PC-98 INT 1Bh: MFM + Seek + WRITE
     xor bp, bp
@@ -11936,7 +11976,7 @@ fd_write_sectors:
     sub si, cx
     push cx
     mov ax, cx
-    mov cl, 6                   ; * 64 paragraphs (1024B/sec)
+    mov cl, [cs:fdd_para_shift] ; 6 (1024B) or 5 (512B)
     shl ax, cl
     mov bx, es
     add bx, ax
@@ -11988,23 +12028,267 @@ fd_write_sectors:
     pop bx
     ret
 
-; get_int1b_dev: returns PC-98 INT 1Bh DA/UA in AL for cur_drive (0=boot_dev/FD0, 1=0x91/FD1)
+; get_int1b_dev: returns PC-98 INT 1Bh DA/UA in AL for active FDD (3-mode aware)
 get_int1b_dev:
-    cmp byte [cur_drive], 1
-    je .fd1
-    mov al, [boot_dev]
+    mov al, [cs:fdd_daua]
     ret
-.fd1:
-    ; When booted from HDD (A:), FDD0 (unit 0 = 0x90) is mounted as B:
-    cmp byte [disk_is_hdd], 1
-    jne .fd1_91
-    cmp byte [hdd_drv_num], 0
-    je .hdd_b_fd0
-.fd1_91:
-    mov al, 0x91
+
+; fdd_phys_unit: returns DL = 0 or 1 for cur_drive (when FDD)
+fdd_phys_unit:
+    cmp byte [cs:cur_drive], 1
+    jne .u0
+    cmp byte [cs:disk_is_hdd], 1
+    jne .u1
+    cmp byte [cs:hdd_drv_num], 0
+    je .u0
+.u1:
+    mov dl, 1
     ret
-.hdd_b_fd0:
+.u0:
+    xor dl, dl
+    ret
+
+; is_fdd_fat_windowed: ZF=1 if active drive is FDD with >2KB FAT (>4 x 512B or >2 x 1024B)
+is_fdd_fat_windowed:
+    call is_cur_hdd
+    je .no
+    cmp word [cs:fdd_bps], 1024
+    je .chk1024
+    cmp word [cs:fdd_fat_secs], 4
+    ja .yes
+    jmp .no
+.chk1024:
+    cmp word [cs:fdd_fat_secs], 2
+    ja .yes
+.no:
+    cmp sp, 0                   ; ZF=0 (SP is non-zero), preserves all regs
+    ret
+.yes:
+    cmp al, al                  ; ZF=1, preserves all regs
+    ret
+
+; fdd_probe_cur: probes active FDD (1.2MB 2HD -> 1.44MB 3-mode -> 640K/720K 2DD)
+; Reads boot sector into TMP_SEG:0000 and populates fdd_*. CF=1 on failure.
+fdd_probe_cur:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    push bp
+    push ds
+    push es
+    call fdd_phys_unit          ; DL = 0 or 1
+    mov dh, dl                  ; save physical unit in DH
+    ; Try 1: 1.2MB 2HD (class 0x90, N=3, 1024B)
     mov al, 0x90
+    or al, dh
+    mov bx, 1024
+    mov cx, 0x0300
+    call .try_boot
+    jnc .parse
+    ; Try 2: 1.44MB 3-mode (class 0x30, N=2, 512B)
+    mov al, 0x30
+    or al, dh
+    mov bx, 512
+    mov cx, 0x0200
+    call .try_boot
+    jnc .parse
+    ; Try 3: 640KB/720KB 2DD (class 0x70, N=2, 512B)
+    mov al, 0x70
+    or al, dh
+    mov bx, 512
+    mov cx, 0x0200
+    call .try_boot
+    jc .fail
+.parse:
+    ; AL = working DA/UA, CH = working N, BX = probed bps
+    mov [cs:fdd_daua], al
+    mov [cs:fdd_n], ch
+    mov ax, TMP_SEG
+    mov es, ax
+    mov ax, [es:0x0B]           ; BPB bytes_per_sector
+    cmp ax, 512
+    je .bps_ok
+    cmp ax, 1024
+    je .bps_ok
+    jmp .fail
+.bps_ok:
+    mov [cs:fdd_bps], ax
+    cmp ax, 1024
+    je .shifts_1024
+    mov byte [cs:fdd_bps_shift], 9
+    mov byte [cs:fdd_para_shift], 5
+    mov byte [cs:fdd_ent_shift], 4
+    mov byte [cs:fdd_n], 2
+    jmp .shifts_done
+.shifts_1024:
+    mov byte [cs:fdd_bps_shift], 10
+    mov byte [cs:fdd_para_shift], 6
+    mov byte [cs:fdd_ent_shift], 5
+    mov byte [cs:fdd_n], 3
+.shifts_done:
+    mov al, [es:0x0D]           ; BPB sectors_per_cluster
+    test al, al
+    jz .fail
+    mov [cs:fdd_spc], al
+    mov ax, [es:0x0E]           ; BPB reserved_sectors
+    test ax, ax
+    jz .fail
+    mov [cs:fdd_fat_lba], ax
+    mov bx, [es:0x16]           ; BPB sectors_per_fat
+    test bx, bx
+    jz .fail
+    mov [cs:fdd_fat_secs], bx
+    add ax, bx
+    mov [cs:fdd_fat2_lba], ax
+    xor ch, ch
+    mov cl, [es:0x10]           ; BPB num_fats
+    test cl, cl
+    jz .fail
+    mov ax, bx
+    mul cx
+    add ax, [cs:fdd_fat_lba]
+    mov [cs:fdd_root_lba], ax
+    mov bx, [es:0x11]           ; BPB root_entries
+    test bx, bx
+    jz .fail
+    mov [cs:fdd_root_entries], bx
+    mov ax, bx
+    mov cl, 5
+    shl ax, cl                  ; root_entries * 32
+    mov bx, [cs:fdd_bps]
+    add ax, bx
+    dec ax
+    mov cl, [cs:fdd_bps_shift]
+    shr ax, cl
+    mov [cs:fdd_root_secs], ax
+    add ax, [cs:fdd_root_lba]
+    mov [cs:fdd_data_lba], ax
+    mov ax, [es:0x18]           ; BPB sectors_per_track
+    test ax, ax
+    jz .fail
+    mov [cs:fdd_spt], ax
+    mov ax, [es:0x1A]           ; BPB heads
+    cmp ax, 1
+    je .hd_ok
+    cmp ax, 2
+    je .hd_ok
+    mov ax, 2
+.hd_ok:
+    mov [cs:fdd_heads], ax
+    mov al, [es:0x15]           ; BPB media descriptor
+    mov [cs:fdd_media], al
+    mov ax, [es:0x13]           ; BPB total_sectors16
+    test ax, ax
+    jz .def_max
+    sub ax, [cs:fdd_data_lba]
+    jc .def_max
+    xor dx, dx
+    xor ch, ch
+    mov cl, [cs:fdd_spc]
+    div cx
+    add ax, 2
+    mov [cs:fdd_max_cl], ax
+    jmp .ok
+.def_max:
+    mov word [cs:fdd_max_cl], 1223
+.ok:
+    clc
+    jmp .ret
+.try_boot:
+    push ax
+    push cx
+    push dx
+    mov ah, 0x56                ; MFM + Seek + READ
+    mov dx, 0x0001              ; H=0, R=1
+    mov bp, TMP_SEG
+    mov es, bp
+    xor bp, bp
+    int 0x1B
+    pop dx
+    pop cx
+    pop ax
+    ret
+.fail:
+    stc
+.ret:
+    pop es
+    pop ds
+    pop bp
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; flush_fdd_fat_sec: writes dirty 2-sector (1024B) FDD FAT12 window back to FAT1 & FAT2
+flush_fdd_fat_sec:
+    cmp byte [cs:fdd_fat_dirty], 0
+    je .done
+    cmp word [cs:fdd_fat_cached], 0xFFFF
+    je .done
+    push ax
+    push bx
+    push cx
+    push dx
+    mov bx, [cs:fdd_fat_cached]
+    mov cx, 2
+    mov ax, [cs:fdd_fat_secs]
+    sub ax, bx
+    cmp ax, 2
+    jae .cnt_ok
+    mov cx, ax
+.cnt_ok:
+    mov ax, [cs:fdd_fat_lba]
+    add ax, bx
+    mov dx, FAT_SEG
+    call fd_write_sectors
+    mov ax, [cs:fdd_fat2_lba]
+    add ax, bx
+    mov dx, FAT_SEG
+    call fd_write_sectors
+    mov byte [cs:fdd_fat_dirty], 0
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+.done:
+    clc
+    ret
+
+; load_fdd_fat_win: BX = starting 512B FAT sector index -> loads up to 2 sectors into FAT_SEG
+load_fdd_fat_win:
+    cmp bx, [cs:fdd_fat_cached]
+    je .hit
+    call flush_fdd_fat_sec
+    push ax
+    push bx
+    push cx
+    push dx
+    mov cx, 2
+    mov ax, [cs:fdd_fat_secs]
+    sub ax, bx
+    cmp ax, 2
+    jae .cnt_ok
+    mov cx, ax
+.cnt_ok:
+    mov ax, [cs:fdd_fat_lba]
+    add ax, bx
+    mov dx, FAT_SEG
+    call fd_read_sectors
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    jc .err
+    mov [cs:fdd_fat_cached], bx
+.hit:
+    clc
+.err:
     ret
 
 ; mark_root_dirty_idx: AX = root dir entry index (0..191)
@@ -12014,7 +12298,7 @@ mark_root_dirty_idx:
     push dx
     call is_cur_hdd
     je .hdd
-    mov cl, 5                   ; 32 entries per 1024B sector
+    mov cl, [cs:fdd_ent_shift]  ; 5 (1024B) or 4 (512B)
     jmp .shift
 .hdd:
     mov cl, 4                   ; 16 entries per 512B sector
@@ -12044,8 +12328,15 @@ flush_dirty_meta:
     mov byte [cs:flush_err], 0
     ; Flush dirty FAT sectors (FAT1 + FAT2)
     call is_cur_fat16
-    jne .fat_loop_init
+    jne .fat_chk_fdd_win
     call flush_hdd_fat_sec
+    jnc .root_start
+    mov byte [cs:flush_err], 1
+    jmp .root_start
+.fat_chk_fdd_win:
+    call is_fdd_fat_windowed
+    jne .fat_loop_init
+    call flush_fdd_fat_sec
     jnc .root_start
     mov byte [cs:flush_err], 1
     jmp .root_start
@@ -12062,14 +12353,11 @@ flush_dirty_meta:
     ; FAT1 sector si
     call is_cur_hdd
     je .fat_hdd
-    mov ax, 1
+    mov ax, [cs:fdd_fat_lba]
     add ax, si
-    mov cx, 1
-    mov dx, si
-    mov bx, cx
     push ax
     mov ax, si
-    mov cl, 6                   ; * 64 paragraphs (1024B)
+    mov cl, [cs:fdd_para_shift] ; 6 (1024B) or 5 (512B)
     shl ax, cl
     add ax, FAT_SEG
     mov dx, ax
@@ -12080,7 +12368,7 @@ flush_dirty_meta:
     mov byte [cs:flush_err], 1
 .fat_fd2:
     ; FAT2 sector si
-    mov ax, 3
+    mov ax, [cs:fdd_fat2_lba]
     add ax, si
     mov cx, 1
     call fd_write_sectors
@@ -12125,11 +12413,11 @@ flush_dirty_meta:
     jz .root_next
     call is_cur_hdd
     je .root_hdd
-    mov ax, 5
+    mov ax, [cs:fdd_root_lba]
     add ax, si
     push ax
     mov ax, si
-    mov cl, 6                   ; * 64 paragraphs (1024B)
+    mov cl, [cs:fdd_para_shift] ; 6 (1024B) or 5 (512B)
     shl ax, cl
     add ax, ROOT_SEG
     mov dx, ax
@@ -12178,7 +12466,10 @@ sync_fat_and_root:
     ; Mark all root sectors dirty, keep FAT selective if fat_dirty_mask != 0
     mov word [cs:root_dirty_mask], 0x003F
     call is_cur_hdd
+    je .all12
+    cmp word [cs:fdd_bps], 512
     jne .go
+.all12:
     mov word [cs:root_dirty_mask], 0x0FFF
 .go:
     call flush_dirty_meta
@@ -12245,6 +12536,8 @@ set_fat12_cluster:
     mov es, bx
     call is_cur_fat16
     je .fat16
+    call is_fdd_fat_windowed
+    je .fdd_win
     mov bx, ax
     shr bx, 1
     add bx, ax
@@ -12263,7 +12556,7 @@ set_fat12_cluster:
     ; Mark FAT sector(s) containing byte offset BX (and BX+1) dirty
     push ax
     mov ax, bx
-    mov cl, 10                  ; 1024B/sector on 2HD
+    mov cl, [cs:fdd_bps_shift]  ; 10 (1024B) or 9 (512B)
     shr ax, cl
     mov cl, al
     mov al, 1
@@ -12271,13 +12564,38 @@ set_fat12_cluster:
     or [cs:fat_dirty_mask], al
     mov ax, bx
     inc ax
-    mov cl, 10
+    mov cl, [cs:fdd_bps_shift]
     shr ax, cl
     mov cl, al
     mov al, 1
     shl al, cl
     or [cs:fat_dirty_mask], al
     pop ax
+    jmp .done
+.fdd_win:
+    mov bx, ax
+    shr bx, 1
+    add bx, ax
+    push bx
+    mov cl, 9
+    shr bx, cl
+    call load_fdd_fat_win
+    pop bx
+    jc .done
+    and bx, 0x01FF
+    test ax, 1
+    jz .fw_even
+    mov cl, 4
+    shl dx, cl
+    and word [es:bx], 0x000F
+    or [es:bx], dx
+    jmp .fw_dirty
+.fw_even:
+    and dx, 0x0FFF
+    and word [es:bx], 0xF000
+    or [es:bx], dx
+.fw_dirty:
+    mov byte [cs:fdd_fat_dirty], 1
     jmp .done
 .fat16:
     cmp dx, 0xFFF8
@@ -12308,12 +12626,12 @@ alloc_free_cluster:
     push cx
     push dx
     push si
+    call is_cur_hdd
+    je .max_hdd
+    mov bx, [cs:fdd_max_cl]
+    jmp .max_ok
+.max_hdd:
     mov bx, [cs:disk_max_cl]
-    cmp byte [cs:cur_drive], 1
-    jne .max_ok
-    cmp bx, 1223
-    jbe .max_ok
-    mov bx, 1223
 .max_ok:
     mov cx, [cs:alloc_hint_cl]
     cmp cx, 2
@@ -12647,7 +12965,10 @@ get_cluster_paras:
     pop cx
     ret
 .fdd:
-    mov ax, 0x40
+    xor ah, ah
+    mov al, [cs:fdd_spc]
+    mov cl, [cs:fdd_para_shift]
+    shl ax, cl
     pop cx
     ret
 
@@ -12879,7 +13200,10 @@ get_cluster_bytes:
     pop cx
     ret
 .fdd:
-    mov ax, 1024
+    xor ah, ah
+    mov al, [cs:fdd_spc]
+    mov cl, [cs:fdd_bps_shift]
+    shl ax, cl
     pop cx
     ret
 
@@ -12898,7 +13222,11 @@ advance_exec_seg:
     pop ax
     ret
 .fdd:
-    add word [cs:exec_seg], 0x40
+    xor ah, ah
+    mov al, [cs:fdd_spc]
+    mov cl, [cs:fdd_para_shift]
+    shl ax, cl
+    add [cs:exec_seg], ax
     pop cx
     pop ax
     ret
@@ -12907,8 +13235,14 @@ cl_to_lba_cx:
     sub ax, 2
     call is_cur_hdd
     je .hdd
-    add ax, 11
-    mov cx, 1
+    push dx
+    xor ch, ch
+    mov cl, [cs:fdd_spc]
+    mul cx
+    add ax, [cs:fdd_data_lba]
+    xor ch, ch
+    mov cl, [cs:fdd_spc]
+    pop dx
     ret
 .hdd:
     push dx
@@ -13180,7 +13514,7 @@ init_hdd_bpb:
     ret
 
 ; fd_read_sectors: AX=LBA, CX=count, DX=dest_seg
-;   FDD 2HD: spt=8, heads=2, N=3, 1024B/sector
+;   FDD 3-mode: dynamic fdd_spt / fdd_heads / fdd_n / fdd_bps_shift / fdd_para_shift
 ;   HDD IDE: LBA form (AL=00h, AH=06h), part_lba+AX, 512B/sector (SPEC-0030)
 fd_read_sectors:
     push bx
@@ -13200,12 +13534,12 @@ fd_read_sectors:
     jz .ok
     mov ax, di
     xor dx, dx
-    mov bx, 8
-    div bx                      ; AX=track, DX=sec0 (0..7)
+    mov bx, [cs:fdd_spt]
+    div bx                      ; AX=track, DX=sec0 (0..spt-1)
     mov bl, dl
     inc bl                      ; BL = sector (1-based)
-    ; chunk = min(SI, 8 - sec0) sectors within the current track
-    mov cx, 8
+    ; chunk = min(SI, spt - sec0) sectors within the current track
+    mov cx, [cs:fdd_spt]
     sub cx, dx
     cmp cx, si
     jbe .r_chunk_ok
@@ -13213,7 +13547,7 @@ fd_read_sectors:
 .r_chunk_ok:
     push cx                     ; save chunk sector count
     xor dx, dx
-    mov bp, 2
+    mov bp, [cs:fdd_heads]
     div bp                      ; AX=cyl, DX=head
     mov cl, al                  ; CL=cyl
     mov dh, dl                  ; DH=head
@@ -13221,10 +13555,10 @@ fd_read_sectors:
     pop bx                      ; BX=chunk
     push bx
     push cx
-    mov cl, 10
-    shl bx, cl                  ; BX = chunk * 1024 bytes
+    mov cl, [cs:fdd_bps_shift]
+    shl bx, cl                  ; BX = chunk * bps
     pop cx
-    mov ch, 3                   ; 1024B/sector
+    mov ch, [cs:fdd_n]          ; N=3 (1024B) or N=2 (512B)
     call get_int1b_dev
     mov ah, 0x56                ; PC-98 INT 1Bh: MFM + Seek + READ
     xor bp, bp
@@ -13235,7 +13569,7 @@ fd_read_sectors:
     add di, cx
     sub si, cx
     mov ax, cx
-    mov cl, 6                   ; * 64 paragraphs (1024B/sec)
+    mov cl, [cs:fdd_para_shift] ; 6 (1024B) or 5 (512B)
     shl ax, cl
     mov bx, es
     add bx, ax
@@ -15451,6 +15785,26 @@ hdd_state_0:        times 22 db 0
 hdd_state_1:        times 22 db 0
 hdd_fat_cached_sec: dw 0xFFFF
 hdd_fat_sec_dirty:  db 0
+fdd_daua:           db 0x90
+fdd_n:              db 3
+fdd_bps:            dw 1024
+fdd_bps_shift:      db 10
+fdd_para_shift:     db 6
+fdd_ent_shift:      db 5
+fdd_spt:            dw 8
+fdd_heads:          dw 2
+fdd_spc:            db 1
+fdd_fat_lba:        dw 1
+fdd_fat2_lba:       dw 3
+fdd_fat_secs:       dw 2
+fdd_root_lba:       dw 5
+fdd_root_secs:      dw 6
+fdd_data_lba:       dw 11
+fdd_root_entries:   dw 192
+fdd_max_cl:         dw 1223
+fdd_media:          db 0xFE
+fdd_fat_cached:     dw 0xFFFF
+fdd_fat_dirty:      db 0
 ftab:        times FTAB_BYTES db 0 ; FTAB_SLOTS * 12 bytes
 
 cmd_buf:     times CMD_MAX db 0
@@ -15505,10 +15859,13 @@ get_cwd_path_si:
 
 ; dir_read_entry: AX = dir_cluster (0=root), BX = entry index (0..)
 ; Assumes DS=CS and FAT/root already loaded. Returns CF=0, ES:SI -> 32B entry.
-; get_cur_root_entries: returns AX = 192 (FDD) or disk_root_entries (HDD)
+; get_cur_root_entries: returns AX = fdd_root_entries (FDD) or disk_root_entries (HDD)
 get_cur_root_entries:
     call is_cur_hdd
     je .hdd
+    mov ax, [cs:fdd_root_entries]
+    test ax, ax
+    jnz .ok
     mov ax, 192
     ret
 .hdd:
@@ -15554,9 +15911,15 @@ dir_read_entry:
 .root_ext:
     mov ax, bx
     mov cl, 4
-    shr ax, cl                  ; sec_idx = bx / 16 (512B/sec on HDD)
+    shr ax, cl                  ; sec_idx = bx / 16 (512B/sec)
     and bx, 0x000F              ; ent_in_sec = bx % 16
+    call is_cur_hdd
+    je .re_hdd
+    add ax, [cs:fdd_root_lba]
+    jmp .re_go
+.re_hdd:
     add ax, [cs:disk_root_lba]
+.re_go:
     mov [cs:dir_last_lba], ax
     push bx
     mov cx, 1
@@ -15575,12 +15938,19 @@ dir_read_entry:
 
 .sub:
     ; Subdirectory cluster chain (1 sector at a time in TMP_SEG)
-    ; FD: 32 entries/sec, 1 sec/cl.  HDD: 16 entries/sec, disk_spc sec/cl.
     push ax                     ; save start cluster
     call is_cur_hdd
     je .sub_hdd
-    mov cx, 32                  ; entries_per_sec (1024B)
-    mov di, 1                   ; spc
+    mov cx, 1
+    push ax
+    mov ax, cx
+    mov cl, [cs:fdd_ent_shift]  ; 5 (32 entries/1024B) or 4 (16 entries/512B)
+    shl ax, cl
+    mov cx, ax
+    pop ax
+    xor dx, dx
+    mov dl, [cs:fdd_spc]
+    mov di, dx
     jmp .sub_calc
 .sub_hdd:
     mov cx, 16                  ; entries_per_sec (512B)
@@ -17042,7 +17412,7 @@ relocator:
     mov [disk_part_hi], cx
 .after_hdd:
     mov bl, al                  ; save boot_dev in BL
-    mov dx, 0x0800
+    mov dx, 0x2000              ; temp boot stack well above KERNEL.SYS (0060:0000..<=1060:0000)
     mov ss, dx
     mov sp, 0x0FFE
     cld
